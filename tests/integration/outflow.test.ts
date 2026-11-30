@@ -417,7 +417,8 @@ describe('бүүстийн ашиг ба анхааруулга (#105–#110)', 
     let al = await OF.computeAlerts(true);
     // өнөөдөр 00:00-аас 8+ цаг болоогүй бол зөвхөн өчигдрийн дүгнэлт
     const now = Date.now(), todayStart = U.ubDayStart(today).getTime();
-    const intraday = now - todayStart >= 8 * H;
+    const intraday = false; // #220: тестийн цаг 10:00 < 18:00 — өдрийн дундах шалгалт ажиллахгүй
+    void now; void todayStart;
     expect(al[0]!.reasons.some((r) => r.includes('Өчигдөр зорилт хангаагүй (1/5'))).toBe(true);
     if (!intraday) expect(al[0]!.level).toBe('ORANGE');
     await db.order.updateMany({ where: { confirmedAt: { lt: U.ubDayStart(yest) } }, data: { status: 'CANCELLED', cancelledAt: new Date(U.ubDayStart(U.ubDay(new Date(), -2)).getTime() + H) } });
@@ -428,14 +429,18 @@ describe('бүүстийн ашиг ба анхааруулга (#105–#110)', 
     // өдрийн дунд: шинэ бүүст 9 цагийн өмнө асаагаад 0 захиалга → 🔴; 1 → 🟠
     await db.order.deleteMany({ where: { confirmedAt: { gte: U.ubDayStart(today) } } });
     await db.productMarketing.update({ where: { productId: prod }, data: { boostOnAt: new Date(now - 9 * H) } });
-    if (now - todayStart >= 8 * H) {
+    // #220: 18:00-аас өмнө (тестийн цаг 10:00) өдрийн дундах шалгалт ажиллахгүй
+    al = await OF.computeAlerts(true);
+    expect(al.flatMap((a) => a.reasons).some((r) => r.includes('захиалга алга') || r.includes('Өсөлтгүй'))).toBe(false);
+    process.env.TEST_UB_HOUR = '19';
+    try {
       al = await OF.computeAlerts(true);
       expect(al[0]!.reasons.some((r) => r.includes('захиалга алга'))).toBe(true);
       const id = await order({ hour: Math.max(0, (now - todayStart) / H - 1) });
       expect(id).toBeGreaterThan(0);
       al = await OF.computeAlerts(true);
       expect(al[0]!.reasons.some((r) => r.includes('Өсөлтгүй'))).toBe(true);
-    }
+    } finally { process.env.TEST_UB_HOUR = '10'; }
   });
 
   it('бүүстийн түүх ба асаах цаг; өдрийн дундуур асаасан бол зардал цагаар; тохиргоо — мөнгө зөвхөн СА', async () => {

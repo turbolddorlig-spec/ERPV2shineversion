@@ -3,7 +3,7 @@ import { db } from '../db';
 import { badRequest, conflict, forbidden, notFound } from '../errors';
 import { writeAudit } from '../audit';
 import { canEdit, canSeeCost } from '../permissions';
-import { dateOnly, isYmd, ubDay, ubDayStart, ymdOf } from '../ubdate';
+import { dateOnly, isYmd, ubDay, ubDayStart, ubHourNow, ymdOf } from '../ubdate';
 import { addDays } from './delivery/core';
 import { productStockTotals } from './stock/views';
 import type { UserActor } from './users';
@@ -50,12 +50,14 @@ export interface OutflowConfig {
   leadDays: number; urgentDays: number;
   /** #205: дахин татах тоо = өдрийн хурд × энэ хоног (санал) */
   coverDays: number;
+  /** #220 (эзэн): өдрийн дундах бүүст шалгалт (N цагт 0/1 захиалга) энэ цагаас (УБ) өмнө ажиллахгүй — опп ярьж амжаагүй үед олон улаан гарахгүй */
+  checkHour: number;
   /** #213: «Дахин тасрах» таб — дараагийн татах өдөр нь энэ хоногт (эсвэл өнгөрсөн) захиалсан бараа */
   againDays: number;
   /** Нийлүүлэгчийн дэлгүүрт оноосон барааг СА-ын «Бараа татах»-д харуулахгүй (#120) */
   hideSupplierReorder: boolean;
 }
-export const DEFAULT_CFG: OutflowConfig = { claimTarget: 5, claimExpireDays: 7, watchHours: 8, defaultDollar: 5, oppCost: 1200, deliveryCost: 5000, rate: 3600, costPct: 35, lowProfit: 1500, bulkMin: 5, stockDays: 1, leadDays: 15, urgentDays: 7, coverDays: 30, againDays: 14, hideSupplierReorder: true };
+export const DEFAULT_CFG: OutflowConfig = { claimTarget: 5, claimExpireDays: 7, watchHours: 8, defaultDollar: 5, oppCost: 1200, deliveryCost: 5000, rate: 3600, costPct: 35, lowProfit: 1500, bulkMin: 5, stockDays: 1, leadDays: 15, urgentDays: 7, coverDays: 30, againDays: 14, checkHour: 18, hideSupplierReorder: true };
 let cfgCache: { at: number; v: OutflowConfig } | null = null;
 export async function getConfig(tx: Tx | typeof db = db): Promise<OutflowConfig> {
   if (tx === db && cfgCache && Date.now() - cfgCache.at < 30_000) return cfgCache.v;
@@ -80,7 +82,7 @@ export async function setConfig(actor: UserActor, b: Record<string, unknown>) {
   if (b.claimExpireDays !== undefined) next.claimExpireDays = cleanInt(b.claimExpireDays, 'Чөлөөлөх хоног', 1, 365);
   if (b.stockDays !== undefined) next.stockDays = cleanInt(b.stockDays, 'Дуусах анхааруулга (өдөр)', 1, 30);
   if (b.hideSupplierReorder !== undefined) { assertSA(actor); next.hideSupplierReorder = b.hideSupplierReorder === true || b.hideSupplierReorder === 'true'; }
-  const money = ['oppCost', 'deliveryCost', 'rate', 'costPct', 'lowProfit', 'watchHours', 'defaultDollar', 'bulkMin', 'leadDays', 'urgentDays', 'coverDays', 'againDays'] as const;
+  const money = ['oppCost', 'deliveryCost', 'rate', 'costPct', 'lowProfit', 'watchHours', 'defaultDollar', 'bulkMin', 'leadDays', 'urgentDays', 'coverDays', 'againDays', 'checkHour'] as const;
   if (money.some((k) => b[k] !== undefined)) {
     assertSA(actor);
     if (b.oppCost !== undefined) next.oppCost = cleanInt(b.oppCost, 'Опп цалин', 0, 1_000_000);
@@ -95,6 +97,7 @@ export async function setConfig(actor: UserActor, b: Record<string, unknown>) {
     if (b.urgentDays !== undefined) next.urgentDays = cleanInt(b.urgentDays, 'Яаралтай хоног', 0, 180);
     if (b.coverDays !== undefined) next.coverDays = cleanInt(b.coverDays, 'Нэг татахад хүрэлцэх хоног', 1, 180);
     if (b.againDays !== undefined) next.againDays = cleanInt(b.againDays, '«Дахин тасрах» хоног', 1, 90);
+    if (b.checkHour !== undefined) next.checkHour = cleanInt(b.checkHour, 'Бүүст шалгах цаг', 0, 23);
     if (next.urgentDays >= next.leadDays) throw badRequest('Яаралтай хоног нь ирэх хоногоос бага байна');
   }
   const json = next as unknown as Prisma.InputJsonValue;
@@ -281,7 +284,8 @@ async function computeAlertsNow(gen: number): Promise<BoostAlert[]> {
     const up = (l: AlertLevel, why: string) => { reasons.push(why); if (l === 'RED' || !level) level = l; };
     // 1) Өдрийн дундах: асаасан цагаас (24 цагаас өмнө асаасан бол өнөөдрийн эхлэлээс) N цаг
     const s = since.get(pm.productId);
-    if (s && now - s.since.getTime() >= cfg.watchHours * HOUR) {
+    // #220 (эзэн): өнөөдрийн 00:00 – checkHour (анх 18:00) хооронд энэ шалгалт ажиллахгүй (өчигдрийн дүгнэлт, бараа дуусах — хэвээр)
+    if (s && now - s.since.getTime() >= cfg.watchHours * HOUR && ubHourNow() >= cfg.checkHour) {
       if (s.orders === 0) up('RED', `Бүүст асаалттай ${cfg.watchHours}+ цаг — захиалга алга. Шалгах эсвэл унтраах`);
       else if (s.orders === 1) up('ORANGE', `Өсөлтгүй бүүст — ${cfg.watchHours}+ цагт 1 л захиалга`);
       pageDays.set(pm.productId, today);

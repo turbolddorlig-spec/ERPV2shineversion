@@ -98,6 +98,13 @@ describe('#152 барааны гарц', () => {
 
   it('🔴 Супер админд «ажиглаж буй» байсан ч харагдана; нэг анхааруулгад нэг л удаа ажиглана', async () => {
     await boostAt(1, new Date(Date.now() - 10 * H));
+    // #220: өдрийн дундах шалгалт 18:00-аас хойш л
+    await OF.computeAlerts(true);
+    expect(await OF.alertBanner(['SUPER_ADMIN'])).toBeNull();
+    process.env.TEST_UB_HOUR = '19';
+    try { await watchCase(); } finally { process.env.TEST_UB_HOUR = '10'; }
+  });
+  async function watchCase() {
     await OF.computeAlerts(true);
     const before = await OF.alertBanner(['SUPER_ADMIN']);
     expect(before?.red ?? 0).toBeGreaterThan(0);
@@ -106,7 +113,7 @@ describe('#152 барааны гарц', () => {
     await OF.computeAlerts(true);
     expect((await OF.alertBanner(['SUPER_ADMIN']))?.red).toBe(before!.red);
     expect((await OF.alertBanner(['MARKETING']))?.red ?? 0).toBe(before!.red - 1);
-  });
+  }
 
   it('асаалттай бүүстийн $-ыг багасгавал анхааруулга гарна', async () => {
     await OF.saveBoost(mk, { productId: prod, zones: 1, dollar: 20 });
