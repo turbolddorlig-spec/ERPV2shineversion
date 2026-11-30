@@ -298,6 +298,15 @@ describe('#212 хожуу хүргэлт, дугаараар хайх', () => {
     expect((await St.findOrderForAccounting(acc, String(Number(na)))).order.id).toBe(a); // эхний 0-гүй бичсэн ч олно
     await err(St.findOrderForAccounting(op, na), 403);
     await err(St.findOrderForAccounting(acc, '99999999'), 404);
+    // #221: утсаар — ганц бол шууд карт, олон бол жагсаалт (шинэ нь дээр), id-гаар сонгоно
+    const oa = await db.order.findUniqueOrThrow({ where: { id: a } }); const ob = await db.order.findUniqueOrThrow({ where: { id: b } });
+    await db.order.update({ where: { id: b }, data: { phone: oa.phone } });
+    const m = await St.accountingOrderSearch(acc, oa.phone);
+    expect('matches' in m && m.matches.map((x) => x.id)).toEqual([b, a]);
+    expect(((await St.accountingOrderSearch(acc, '', b)) as { order: { id: number } }).order.id).toBe(b);
+    await db.order.update({ where: { id: b }, data: { phone: ob.phone } });
+    expect(((await St.accountingOrderSearch(acc, oa.phone)) as { order: { id: number } }).order.id).toBe(a);
+    await err(St.accountingOrderSearch(op, oa.phone), 403);
     await St.toggleOrderStatus(acc, a, { target: 'CANCELLED', note: 'Хожуу буцаасан' });
     const f2 = await St.findOrderForAccounting(acc, na);
     expect([f2.order.late, f2.canToggle]).toEqual(['RETURNED', false]);

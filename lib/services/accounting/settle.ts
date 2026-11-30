@@ -647,13 +647,38 @@ export async function returnOrderLines(actor: UserActor, idIn: unknown, input: {
  * #212 (эзэн): «Нягтлан» хуудсанд захиалгын дугаараар хайх — хэзээний ч захиалга. Падааны өдөр, жолооч, тэр өдрийн тооцоо түгжигдсэн эсэх,
  * бараа, оператор; «Төлөв солих» боломжтой эсэх. Зөвхөн уншина.
  */
-export async function findOrderForAccounting(actor: UserActor, numberIn: unknown) {
+const FOUND_INCLUDE = { lines: { orderBy: { id: 'asc' as const }, select: { id: true, name: true, label: true, qty: true, refusedQty: true, unitPrice: true } } };
+/** #221 (эзэн): захиалгын дугаар ЭСВЭЛ үйлчлүүлэгчийн утсаар (үндсэн / нэмэлт) — олон бол жагсаалт (шинэ нь дээр), сонгоход id-гаар */
+export async function accountingOrderSearch(actor: UserActor, qIn: unknown, idIn?: unknown) {
   assertAccount(actor);
-  const number = String(numberIn ?? '').replace(/[^0-9]/g, '').slice(0, 12);
-  if (!number) throw badRequest('Захиалгын дугаараа бичнэ үү');
-  const cands = [...new Set([number, number.padStart(8, '0')])];
-  const o = await db.order.findFirst({ where: { number: { in: cands } }, include: { lines: { orderBy: { id: 'asc' }, select: { id: true, name: true, label: true, qty: true, refusedQty: true, unitPrice: true } } } });
-  if (!o) throw notFound(`№${number} захиалга олдсонгүй`);
+  if (idIn === undefined || idIn === null || idIn === '') {
+    const q = String(qIn ?? '').replace(/[^0-9]/g, '').slice(0, 12);
+    if (/^\d{8}$/.test(q) && !(await db.order.findFirst({ where: { number: { in: [...new Set([q, q.padStart(8, '0')])] } }, select: { id: true } }))) {
+      const byPhone = await db.order.findMany({ where: { OR: [{ phone: q }, { extraPhone: q }] }, orderBy: { id: 'desc' }, take: 30,
+        select: { id: true, number: true, status: true, total: true, createdAt: true, deliveryDate: true, driverName: true, lateCancelledAt: true, lateDeliveredAt: true } });
+      if (byPhone.length > 1) return { matches: byPhone.map((x) => ({ id: x.id, number: x.number, status: x.status, total: x.total, createdAt: x.createdAt, deliveryDate: ymdOf(x.deliveryDate), driverName: x.driverName, late: x.lateCancelledAt ? 'RETURNED' : x.lateDeliveredAt ? 'DELIVERED' : null })) };
+    }
+  }
+  return findOrderForAccounting(actor, qIn, idIn);
+}
+export async function findOrderForAccounting(actor: UserActor, numberIn: unknown, idIn?: unknown) {
+  assertAccount(actor);
+  let o;
+  if (idIn !== undefined && idIn !== null && idIn !== '') {
+    const id = Number(idIn);
+    o = Number.isInteger(id) && id > 0 ? await db.order.findUnique({ where: { id }, include: FOUND_INCLUDE }) : null;
+    if (!o) throw notFound('Захиалга олдсонгүй');
+  } else {
+    const number = String(numberIn ?? '').replace(/[^0-9]/g, '').slice(0, 12);
+    if (!number) throw badRequest('Захиалгын дугаар эсвэл утасны дугаараа бичнэ үү');
+    const cands = [...new Set([number, number.padStart(8, '0')])];
+    o = await db.order.findFirst({ where: { number: { in: cands } }, include: FOUND_INCLUDE });
+    if (!o && /^\d{8}$/.test(number)) {
+      const byPhone = await db.order.findMany({ where: { OR: [{ phone: number }, { extraPhone: number }] }, orderBy: { id: 'desc' }, take: 1, select: { id: true } });
+      if (byPhone.length >= 1) o = await db.order.findUnique({ where: { id: byPhone[0]!.id }, include: FOUND_INCLUDE });
+    }
+    if (!o) throw notFound(`${number} — захиалга олдсонгүй (дугаар эсвэл утас)`);
+  }
   const h = o.handoverId ? await db.handover.findUnique({ where: { id: o.handoverId }, select: { id: true, number: true, date: true, driverId: true, driverName: true } }) : null;
   const locked = o.handoverId ? await dayLocked(o.handoverId) : false;
   const late = o.lateCancelledAt ? 'RETURNED' : o.lateDeliveredAt ? 'DELIVERED' : null;

@@ -700,25 +700,48 @@ const ST_LABEL: Record<string, string> = { PENDING_PAYMENT: 'Төлбөр хүл
 function OrderSearch({ onOpenDay, onChanged }: { onOpenDay: (date: string, driverId: string) => void; onChanged: () => void }) {
   const [q, setQ] = useState('');
   const [f, setF] = useState<Found | null>(null);
+  // #221: утсаар хайхад олон захиалга — жагсаалт
+  const [matches, setMatches] = useState<{ id: number; number: string; status: string; total: number; createdAt: string; deliveryDate: string; driverName: string | null; late: string | null }[] | null>(null);
   const [err, setErr] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [toggle, setToggle] = useState(false);
-  const find = async (num = q) => {
-    if (!num.replace(/\D/g, '')) return;
+  const find = async (num = q, id?: number) => {
+    if (!id && !num.replace(/\D/g, '')) return;
     setBusy(true); setErr(null);
-    try { setF(await api<Found>(`/api/accounting/orders?number=${encodeURIComponent(num)}`)); } catch (e) { setF(null); setErr(msg(e)); } finally { setBusy(false); }
+    try {
+      const r = await api<Found | { matches: NonNullable<typeof matches> }>(`/api/accounting/orders?${id ? `id=${id}` : `number=${encodeURIComponent(num)}`}`);
+      if ('matches' in r) { setMatches(r.matches); setF(null); } else { setF(r); if (!id) setMatches(null); }
+    } catch (e) { setF(null); setMatches(null); setErr(msg(e)); } finally { setBusy(false); }
   };
   const o = f?.order;
   return (
     <section data-order-search className="rounded-[20px] border border-line bg-surface p-3 shadow-card sm:p-4">
       <form className="flex flex-wrap items-center gap-2" onSubmit={(e) => { e.preventDefault(); void find(); }}>
-        <span className="text-[14px] font-extrabold">🔎 Захиалга хайх</span>
-        <input value={q} onChange={(e) => setQ(e.target.value.replace(/\D/g, '').slice(0, 12))} inputMode="numeric" placeholder="Захиалгын дугаар (жишээ 00174486)" aria-label="Захиалгын дугаар"
+        <span className="text-[14px] font-extrabold">🔎 Захиалга хайх (дугаар / утас)</span>
+        <input value={q} onChange={(e) => setQ(e.target.value.replace(/\D/g, '').slice(0, 12))} inputMode="numeric" placeholder="Захиалгын дугаар эсвэл утас" aria-label="Захиалгын дугаар эсвэл утас"
           className="h-10 min-w-0 flex-[1_1_200px] rounded-full border border-line bg-surface px-4 text-[14px] sm:max-w-[280px]" />
         <Button type="submit" size="sm" variant="primary" loading={busy} disabled={!q}>Хайх</Button>
-        {f ? <Button size="sm" variant="ghost" onClick={() => { setF(null); setQ(''); }}>Цэвэрлэх</Button> : null}
+        {f || matches ? <Button size="sm" variant="ghost" onClick={() => { setF(null); setMatches(null); setQ(''); }}>Цэвэрлэх</Button> : null}
       </form>
       {err ? <div className="mt-2"><Notice>{err}</Notice></div> : null}
+      {matches ? (
+        <div data-found-matches className="mt-3 flex flex-col gap-1.5">
+          <p className="text-[12.5px] text-muted">Энэ утсаар {matches.length} захиалга (шинэ нь дээр) — сонгоно уу:</p>
+          <ul className="divide-y divide-line rounded-[14px] border border-line">
+            {matches.map((m) => (
+              <li key={m.id}>
+                <button type="button" data-found-match onClick={() => void find(q, m.id)} className={clsx('flex w-full flex-wrap items-center gap-x-3 gap-y-1 px-3 py-2 text-left text-[13px] hover:bg-surface2', f?.order.id === m.id && 'bg-surface2')}>
+                  <b>№{m.number}</b>
+                  <Badge tone={m.status === 'DELIVERED' ? 'ok' : m.status === 'CANCELLED' ? 'bad' : 'info'}>{ST_LABEL[m.status] ?? m.status}</Badge>
+                  {m.late ? <Badge tone="warn">{m.late === 'RETURNED' ? 'Хожуу буцаасан' : 'Хожуу хүргэсэн'}</Badge> : null}
+                  <span className="text-muted">{ubDateTime(m.createdAt)} · хүргэх {m.deliveryDate}{m.driverName ? ` · ${m.driverName}` : ''}</span>
+                  <b className="ml-auto">{money(m.total)}</b>
+                </button>
+              </li>
+            ))}
+          </ul>
+        </div>
+      ) : null}
       {f && o ? (
         <div data-found-order className="mt-3 grid gap-3 rounded-[14px] border border-line p-3 text-[13px] sm:grid-cols-[minmax(0,1.3fr)_minmax(0,1.2fr)_auto]">
           <div className="min-w-0">
@@ -744,7 +767,7 @@ function OrderSearch({ onOpenDay, onChanged }: { onOpenDay: (date: string, drive
           </div>
         </div>
       ) : null}
-      {toggle && o ? <ToggleDialog o={o} locked={f!.locked} onClose={() => setToggle(false)} onDone={async () => { setToggle(false); await find(o.number); onChanged(); }} /> : null}
+      {toggle && o ? <ToggleDialog o={o} locked={f!.locked} onClose={() => setToggle(false)} onDone={async () => { setToggle(false); await find(q, o.id); onChanged(); }} /> : null}
     </section>
   );
 }
