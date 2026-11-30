@@ -56,7 +56,7 @@ export default async function AppLayout({ children }: { children: React.ReactNod
     // Аудит #155: төлсөн ч жолооч / асуудлаар цуцлагдсан захиалга (СА)
     paidCancelledAlert(user.roles).catch(() => null),
     // Аудит #160: 7+ хоног бараагаа буцаагаагүй жолооч (СА)
-    staleGoodsAlert(user.roles).then((x) => (x ? { drivers: x.drivers, qty: x.qty, amount: x.amount, days: x.days } : null)).catch(() => null),
+    staleGoodsAlert(user.roles).then((x) => (x ? { drivers: x.drivers, qty: x.qty, amount: x.amount, days: x.days, names: [...x.list.slice(0, 5).map((r) => `${r.driverName} ${r.qty}ш`), ...(x.list.length > 5 ? [`+${x.list.length - 5} жолооч`] : [])] } : null)).catch(() => null),
     // #166: явж чадаагүй SMS (СА)
     user.roles.includes('SUPER_ADMIN') ? smsFailAlert().catch(() => null) : null,
     // #198: бүүсттэй барааны үлдэгдэл өнөөдөр / маргааш дуусах (СА, ахлах маркетинг, хариуцагч)

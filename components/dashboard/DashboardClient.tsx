@@ -25,7 +25,7 @@ interface Summary {
   pages?: { pageId: number; name: string; total: number; delivered: number; cancelled: number; rate: number }[];
 }
 interface Eod { date: string; late: boolean; unassigned: number; notReceived: number; notSubmitted: number; notApproved: number; out: number }
-interface Attention { items: { key: string; tone: 'bad' | 'warn' | 'info'; icon: string; label: string; n: number; href: string }[] }
+interface Attention { items: { key: string; tone: 'bad' | 'warn' | 'info'; icon: string; label: string; n: number; href: string; sub?: string }[] }
 
 const msg = (e: unknown) => (e instanceof ApiError ? e.message : 'Алдаа гарлаа');
 const ubToday = () => new Date(Date.now() + 8 * 3600_000).toISOString().slice(0, 10);
@@ -100,7 +100,7 @@ export function DashboardClient() {
                 className={clsx('flex min-w-0 items-center gap-3 rounded-2xl border px-4 py-3 hover:brightness-95',
                   x.tone === 'bad' ? 'border-bad/40 bg-bad-soft text-bad-ink' : x.tone === 'warn' ? 'border-warn/40 bg-warn-soft text-warn' : 'border-line bg-surface text-ink')}>
                 <span className="text-[18px]">{x.icon}</span>
-                <span className="min-w-0 flex-1 [overflow-wrap:anywhere] text-[13.5px] font-semibold">{x.label}</span>
+                <span className="min-w-0 flex-1 [overflow-wrap:anywhere] text-[13.5px] font-semibold">{x.label}{x.sub ? <span data-attention-sub className="mt-0.5 block text-[12px] font-medium opacity-90">{x.sub}</span> : null}</span>
                 <b className="shrink-0 text-[20px]">{num(x.n)}</b>
               </Link>
             ))}

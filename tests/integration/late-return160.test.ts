@@ -213,6 +213,8 @@ describe('#160 хожуу буцаалт', () => {
     expect(await DB.staleGoodsAlert(['SUPER_ADMIN'])).toBeNull();
     await db.companyDebt.create({ data: { driverId: drv.id, driverName: drv.name, kind: 'GOODS_NOT_RETURNED', description: 'Буцаагаагүй', amount: 20000, qty: 2, unitPrice: 10000, variantId: v1, date: U.dateOnly(U.ubDay(new Date(), -8)), createdByName: 'Автомат' } });
     expect(await DB.staleGoodsAlert(['SUPER_ADMIN'])).toMatchObject({ drivers: 1, qty: 2, amount: 20000, days: 7 });
+    // #222: хянах самбарт аль жолооч болох нь нэрээр
+    expect((await DSH.attention(sa)).items.find((x) => x.key === 'stale-goods')?.sub).toContain(`${drv.name} — 2ш`);
     expect(await DB.staleGoodsAlert(['ADMIN'])).toBeNull();
   });
 });

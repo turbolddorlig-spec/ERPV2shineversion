@@ -153,7 +153,7 @@ export async function attention(actor: UserActor) {
     sa ? cached('late30', 60_000, () => db.order.count({ where: { lateCancelledAt: { gte: new Date(Date.now() - 30 * 86_400_000) } } })).catch(() => 0) : Promise.resolve(0),
     sa ? import('./accounting/debts').then((m) => m.staleGoodsAlert(actor.roles)).catch(() => null) : Promise.resolve(null),
   ]);
-  const items: { key: string; tone: 'bad' | 'warn' | 'info'; icon: string; label: string; n: number; href: string }[] = [];
+  const items: { key: string; tone: 'bad' | 'warn' | 'info'; icon: string; label: string; n: number; href: string; sub?: string }[] = [];
   if (rec) items.push({ key: 'reconcile', tone: 'bad', icon: '⚠', label: rec.kind === 'mismatch' ? 'Үлдэгдлийн тулгалтын зөрүү' : 'Автомат тулгалт ажиллаагүй', n: rec.status?.count ?? 1, href: '/warehouse' });
   if (boost?.red) items.push({ key: 'boost-red', tone: 'bad', icon: '🔴', label: 'Алдагдалтай бүүст', n: boost.red, href: '/goods-outflow?tab=red' });
   if (boost?.orange) items.push({ key: 'boost-orange', tone: 'warn', icon: '🟠', label: 'Ашиг бага / өсөлтгүй бүүст', n: boost.orange, href: '/goods-outflow?tab=orange' });
@@ -162,7 +162,9 @@ export async function attention(actor: UserActor) {
     const u = reorder.urgent + reorder.late;
     items.push({ key: 'reorder', tone: u ? 'bad' : 'warn', icon: '🚚', label: 'Бараа татах', n: reorder.urgent + reorder.order + reorder.late, href: '/goods-outflow?tab=reorder' });
   }
-  if (stale) items.push({ key: 'stale-goods', tone: 'bad', icon: '📦', label: `${stale.days}+ хоног бараагаа өгөөгүй жолооч (${stale.qty}ш)`, n: stale.drivers, href: '/accounting' });
+  // #222 (эзэн): аль жолооч болохыг нэрээр (ширхэг, хэдийнээс)
+  if (stale) items.push({ key: 'stale-goods', tone: 'bad', icon: '📦', label: `${stale.days}+ хоног бараагаа өгөөгүй жолооч (${stale.qty}ш)`, n: stale.drivers, href: '/accounting',
+    sub: stale.list.slice(0, 5).map((r) => `${r.driverName} — ${r.qty}ш (${ymdOf(r.since).slice(5).replace('-', '/')}-аас)`).join(' · ') + (stale.list.length > 5 ? ` · +${stale.list.length - 5} жолооч` : '') });
   if (late) items.push({ key: 'late-returns', tone: 'warn', icon: '↩', label: 'Хүргэсний дараа буцаасан (30 хоног)', n: late, href: '/dashboard#late-returns' });
   if (issues) items.push({ key: 'issues', tone: 'warn', icon: '📞', label: '«Опп-руу явуулах» асуудал', n: issues, href: '/issues' });
   if (overpaid) items.push({ key: 'overpaid', tone: 'warn', icon: '↩', label: 'Илүү төлөлттэй захиалга — буцаах', n: overpaid, href: '/orders?overpaid=1' });
