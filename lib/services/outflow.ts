@@ -50,7 +50,7 @@ export interface OutflowConfig {
   leadDays: number; urgentDays: number;
   /** #205: дахин татах тоо = өдрийн хурд × энэ хоног (санал) */
   coverDays: number;
-  /** #220 (эзэн): өдрийн дундах бүүст шалгалт (N цагт 0/1 захиалга) энэ цагаас (УБ) өмнө ажиллахгүй — опп ярьж амжаагүй үед олон улаан гарахгүй */
+  /** #220 (эзэн): бүүстийн ашиг / зорилтын мэдэгдэл (өдрийн дундах 0/1 захиалга, өчигдрийн дүгнэлт) энэ цагаас (УБ) өмнө гарахгүй — опп ярьж, шивж амжаагүй үед олон мэдэгдэл гарахгүй */
   checkHour: number;
   /** #213: «Дахин тасрах» таб — дараагийн татах өдөр нь энэ хоногт (эсвэл өнгөрсөн) захиалсан бараа */
   againDays: number;
@@ -293,7 +293,8 @@ async function computeAlertsNow(gen: number): Promise<BoostAlert[]> {
     // 2) Өчигдрийн дүгнэлт (бүүст тэр өдөр асаалттай байсан бол)
     const sg = segs.get(pm.productId);
     const yb = peakBoost(sg, yStart, todayStart);
-    if (yb) {
+    // #220 (эзэн): өчигдрийн дүгнэлт (ашиг бага / зорилт хангаагүй) ч checkHour-оос өмнө гарахгүй — опп шивж амжаагүй үед мэдэгдэл бөөнөөр орохгүй
+    if (yb && ubHourNow() >= cfg.checkHour) {
       const y = profitOf(cfg, p, aggMap.get(`${pm.productId}|${yest}`), yb, yest);
       const isNew = !!pm.boostOnAt && pm.boostOnAt.getTime() >= d2Start;
       if (y.status === 'LOSS') {
