@@ -42,6 +42,12 @@ export function DashboardClient() {
   // Аудит #160: хүргэсний дараа хожуу буцаасан захиалга — зөвхөн Супер админд (403 бол харагдахгүй)
   const [late, setLate] = useState<{ items: { id: number; number: string; phone: string; total: number; operatorName: string; driverName: string | null; deliveredAt: string | null; lateCancelledAt: string; lateCancelByName: string | null; lateCancelNote: string | null }[]; total: number; page: number; pages: number } | null>(null);
   const [latePage, setLatePage] = useState(1);
+  // #223 (эзэн): «Хүргэсний дараа буцаасан» — анх хураагдсан, гарчиг дээр дарж дэлгэнэ (#late-returns холбоосоор орвол дэлгэгдэнэ)
+  const [lateOpen, setLateOpen] = useState(false);
+  useEffect(() => {
+    const on = () => { if (window.location.hash === '#late-returns') setLateOpen(true); };
+    on(); window.addEventListener('hashchange', on); return () => window.removeEventListener('hashchange', on);
+  }, []);
   useEffect(() => { api<NonNullable<typeof late>>(`/api/dashboard?view=late&page=${latePage}`).then(setLate).catch(() => setLate(null)); }, [latePage]);
   const [err, setErr] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -81,8 +87,10 @@ export function DashboardClient() {
         {err ? <Notice>{err}</Notice> : null}
         {late && late.total ? (
           <section id="late-returns" aria-label="Хүргэсний дараа буцаасан" className="rounded-2xl border border-line bg-surface p-4">
-            <h2 className="mb-1 text-[15px] font-bold">↩ Хүргэсний дараа буцаасан захиалга ({late.total})</h2>
-            <p className="mb-2 text-[12.5px] text-muted">Түгжсэн өдрөөс нягтлан «Цуцалсан» болгосон (захиалгаас 14 хоног хүртэл). Жолоочийн тооцоо хөдлөхгүй; операторын цалин — цоожилсон бол дараагийн цалингаас хасагдана.</p>
+            <h2 className="text-[15px] font-bold"><button type="button" data-late-toggle aria-expanded={lateOpen} onClick={() => setLateOpen(!lateOpen)} className="flex w-full items-center gap-2 text-left">
+              <span aria-hidden className="w-4 text-muted">{lateOpen ? '▾' : '▸'}</span>↩ Хүргэсний дараа буцаасан захиалга ({late.total})<span className="ml-auto text-[12.5px] font-semibold text-muted">{lateOpen ? 'Хураах' : 'Харах'}</span></button></h2>
+            {lateOpen ? <>
+            <p className="mb-2 mt-1 text-[12.5px] text-muted">Түгжсэн өдрөөс нягтлан «Цуцалсан» болгосон. Жолоочийн тооцоо хөдлөхгүй; операторын цалин — цоожилсон бол дараагийн цалингаас хасагдана.</p>
             <div className="overflow-x-auto"><table className="w-full min-w-[820px] text-[13px]">
               <thead className="bg-surface2 text-[12px] text-muted"><tr><th className="px-2 py-1.5 text-left">Захиалга</th><th className="px-2 text-left">Оператор</th><th className="px-2 text-left">Жолооч</th><th className="px-2 text-right">Дүн</th><th className="px-2 text-left">Хүргэсэн</th><th className="px-2 text-left">Буцаасан</th><th className="px-2 text-left">Шалтгаан</th></tr></thead>
               <tbody className="divide-y divide-line">{late.items.map((x) => (
@@ -91,6 +99,7 @@ export function DashboardClient() {
                   <td className="px-2">{new Date(x.lateCancelledAt).toLocaleDateString('en-CA', { timeZone: 'Asia/Ulaanbaatar' })} · {x.lateCancelByName}</td><td className="max-w-[260px] px-2 [overflow-wrap:anywhere]">{x.lateCancelNote}</td></tr>
               ))}</tbody></table></div>
             {late.pages > 1 ? <div className="mt-2 flex items-center justify-end gap-2 text-[13px]"><Button size="sm" disabled={latePage <= 1} onClick={() => setLatePage(latePage - 1)}>‹</Button><span>{late.page} / {late.pages}</span><Button size="sm" disabled={latePage >= late.pages} onClick={() => setLatePage(latePage + 1)}>›</Button></div> : null}
+          </> : null}
           </section>
         ) : null}
         {att && att.items.length ? (
