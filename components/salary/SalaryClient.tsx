@@ -197,7 +197,7 @@ function RecordDialog({ ym, row, half, isSA, hasLockCode, onClose, onDone, onUnl
       setP(r); setErr(null);
       const rec = r.record; const a = r.auto;
       const s = (n: number) => String(n);
-      setF({ base: s(rec ? rec.baseSalary : a.calcBase), bonus: s(rec ? rec.bonusSalary : a.cfg.bonusSalary), penalty: s(rec ? rec.penaltyDeducted : a.penaltyTotal), notes: rec?.notes ?? '', bankName: rec?.bankName ?? a.cfg.bankName, bankAccount: rec?.bankAccount ?? a.cfg.bankAccount });
+      setF({ base: s(rec ? rec.baseSalary : a.calcBase), bonus: s(rec ? rec.bonusSalary : a.cfg.bonusSalary), penalty: s(rec ? rec.penaltyDeducted : a.penaltyTotal), notes: rec?.notes ?? '', bankName: rec?.bankName || a.cfg.bankName, bankAccount: rec?.bankAccount || a.cfg.bankAccount /* #226: хоосон бол тохиргооны данс */ });
       // #212: хожуу хүргэсэн захиалгын нэмэгдэл автоматаар (сервер бодно)
       setAdds((rec?.additions ?? []).filter((x) => x.label !== EVAL_LABEL && (rec?.isLocked || !x.label.startsWith(LATE_ADD_LABEL))).map((x) => ({ label: x.label, amount: s(x.amount) })));
       // Аудит #160: хожуу буцаалтын суутгал автоматаар (сервер бодно) — гараар засах мөрөнд харуулахгүй

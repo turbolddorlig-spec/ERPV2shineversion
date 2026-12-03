@@ -401,7 +401,8 @@ export async function saveSalary(actor: UserActor, input: SaveInput) {
       additions: additions as unknown as Prisma.InputJsonValue, totalAdditions, deductions: deductions as unknown as Prisma.InputJsonValue, totalDeductions,
       penaltyTotal, penaltyDeducted, loans: loans as unknown as Prisma.InputJsonValue, loanTotal, debtPayments: debtPayments as unknown as Prisma.InputJsonValue, debtTotal,
       grossSalary, transferSalary, notes: String(input.notes ?? '').trim().slice(0, 1000) || null,
-      bankName: String(input.bankName ?? inp.cfg.bankName).trim().slice(0, 60), bankAccount: String(input.bankAccount ?? inp.cfg.bankAccount).trim().slice(0, 40),
+      // #226 (эзэн): тэмдэглэсэн данс үргэлж дагана — хоосон ирвэл ажилтны тохиргооны данс
+      bankName: (String(input.bankName ?? '').trim() || inp.cfg.bankName).slice(0, 60), bankAccount: (String(input.bankAccount ?? '').trim() || inp.cfg.bankAccount).slice(0, 40),
     };
     // Аудит #146: Супер админ хадгалбал «анхны бодолт» шинэчлэгдэнэ; өөр хүн хадгалбал зөрүү самбарт «Өөрчлөгдсөн»
     const sa = isSA(actor);

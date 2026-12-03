@@ -101,6 +101,12 @@ describe('#146 цалин', () => {
     expect((await S.salaryBoard(acc, ym)).rows.find((r) => r.key === `u:${multi.id}`)!.role).toBe('MARKETING');
     await S.setConfig(acc, { staffKey: `u:${multi.id}`, salaryType: 'FIXED', baseSalary: 0, bonusSalary: 0, oppRatePerOrder: 0, dailyRate: 0, salaryGroup: '' });
     expect((await S.salaryBoard(acc, ym)).rows.find((r) => r.key === `u:${multi.id}`)!.role).toBe('OPERATOR');
+    // #226: цалинг данс тэмдэглэхээс өмнө хадгалсан ч — дараа нь тэмдэглэсэн данс хоосон ирвэл тохиргооноос
+    const r0 = await S.saveSalary(acc, { staffKey: `u:${multi.id}`, ym, half: 2, baseSalary: 100_000, version: 0, bankName: '', bankAccount: '' });
+    expect(r0.bankAccount).toBe('');
+    await S.setConfig(acc, { staffKey: `u:${multi.id}`, salaryType: 'FIXED', baseSalary: 0, bonusSalary: 0, oppRatePerOrder: 0, dailyRate: 0, bankName: 'Хаан банк', bankAccount: '5012345678' });
+    const r1 = await S.saveSalary(acc, { staffKey: `u:${multi.id}`, ym, half: 2, baseSalary: 100_000, version: r0.version, bankName: '', bankAccount: '' });
+    expect([r1.bankName, r1.bankAccount]).toEqual(['Хаан банк', '5012345678']);
     const x = await S.addExternal(acc, { name: 'Харуул', jobTitle: 'Харуул', baseSalary: 600_000 });
     const xr = await S.saveSalary(acc, { staffKey: `x:${x.id}`, ym, half: 1, version: 0 });
     await S.removeExternal(acc, x.id);
