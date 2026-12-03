@@ -87,8 +87,20 @@ describe('#146 цалин', () => {
     await err(S.saveSalary(acc, { staffKey: key, ym, half: 1, baseSalary: 100, deductions: [{ label: 'x', amount: 900_000 }], version: 0 }), 400, 'negative');
     await err(S.saveSalary(acc, { staffKey: key, ym, half: 1, baseSalary: 0, additions: [{ amount: 1e9 }, { amount: 1e9 }, { amount: 1e9 }], version: 0 }), 400, 'too_large');
     await err(S.salaryBoard(acc, '2026-13'), 400);
-    await err(S.saveSalary(acc, { staffKey: `u:${sa.id}`, ym, half: 1, baseSalary: 5_000_000, version: 0 }), 400, 'not_staff');
+    // #225 (эзэн): Супер админ ч цалингийн самбарт (жишээ нь маркетингийн ажилтан); жолооч, нийлүүлэгч — үгүй
     await err(S.saveSalary(acc, { staffKey: `u:${drv.id}`, ym, half: 1, baseSalary: 5_000_000, version: 0 }), 400, 'not_staff');
+    expect((await S.salaryBoard(acc, ym)).rows.some((r) => r.key === `u:${sa.id}`)).toBe(true);
+    await S.setConfig(acc, { staffKey: `u:${sa.id}`, salaryType: 'FIXED', baseSalary: 1_000_000, bonusSalary: 0, oppRatePerOrder: 0, dailyRate: 0, salaryGroup: 'MARKETING' });
+    const saRow = (await S.salaryBoard(acc, ym)).rows.find((r) => r.key === `u:${sa.id}`)!;
+    expect([saRow.role, saRow.roleLabel.startsWith('Маркетинг · ')]).toEqual(['MARKETING', true]);
+    await err(S.setConfig(acc, { staffKey: `u:${sa.id}`, salaryType: 'FIXED', baseSalary: 0, bonusSalary: 0, oppRatePerOrder: 0, dailyRate: 0, salaryGroup: 'BOSS' }), 400);
+    // олон эрхтэй хүн — нэг л ангилалд (хоосон болговол эрхээс автоматаар)
+    const multi = await db.user.create({ data: { phone: '74899999', name: 'Олон эрхтэй', roles: ['OPERATOR', 'WAREHOUSE', 'MARKETING'], passwordHash: 'x' } });
+    expect((await S.salaryBoard(acc, ym)).rows.find((r) => r.key === `u:${multi.id}`)!.role).toBe('OPERATOR');
+    await S.setConfig(acc, { staffKey: `u:${multi.id}`, salaryType: 'FIXED', baseSalary: 0, bonusSalary: 0, oppRatePerOrder: 0, dailyRate: 0, salaryGroup: 'MARKETING' });
+    expect((await S.salaryBoard(acc, ym)).rows.find((r) => r.key === `u:${multi.id}`)!.role).toBe('MARKETING');
+    await S.setConfig(acc, { staffKey: `u:${multi.id}`, salaryType: 'FIXED', baseSalary: 0, bonusSalary: 0, oppRatePerOrder: 0, dailyRate: 0, salaryGroup: '' });
+    expect((await S.salaryBoard(acc, ym)).rows.find((r) => r.key === `u:${multi.id}`)!.role).toBe('OPERATOR');
     const x = await S.addExternal(acc, { name: 'Харуул', jobTitle: 'Харуул', baseSalary: 600_000 });
     const xr = await S.saveSalary(acc, { staffKey: `x:${x.id}`, ym, half: 1, version: 0 });
     await S.removeExternal(acc, x.id);

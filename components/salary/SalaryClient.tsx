@@ -331,6 +331,11 @@ function ConfigDialog({ row, onClose, onDone }: { row: BoardRow; onClose: () => 
     <Modal open onClose={onClose} title={`Цалингийн тохиргоо · ${row.name}`} footer={<><Button onClick={onClose}>Болих</Button><Button variant="primary" onClick={() => void save()}>Хадгалах</Button></>}>
       {f ? (
         <div className="grid gap-3 sm:grid-cols-2">
+          {/* #225 (эзэн): олон эрхтэй хүнийг (Супер админ ч) цалингийн самбарт аль ангилалд харуулах */}
+          {!row.external ? <label className="flex flex-col gap-1 text-[12.5px] font-semibold text-muted sm:col-span-2">Цалингийн ангилал (шүүлтүүр)
+            <select data-salary-group value={f.salaryGroup ?? ''} onChange={(e) => setF({ ...f, salaryGroup: e.target.value })} className="h-11 rounded-xl border border-line bg-surface px-3 text-ink">
+              <option value="">Автоматаар (эрхээс)</option><option value="OPERATOR">Оператор</option><option value="MARKETING">Маркетинг</option><option value="WAREHOUSE">Агуулах</option><option value="OTHER">Бусад</option>
+            </select></label> : null}
           {!row.external ? <div className="sm:col-span-2"><div className="mb-1 text-[13px] font-semibold text-muted">Цалин бодох төрөл</div><div className="flex gap-2">{([['FIXED', 'Тогтмол цалин'], ['ORDER_BASED', 'Захиалгаар (хүргэгдсэн)']] as const).map(([k, l]) => <button key={k} disabled={k === 'ORDER_BASED' && !isOpp} onClick={() => setF({ ...f, salaryType: k })} className={clsx('h-10 rounded-full border px-3 text-[13px] font-bold disabled:opacity-40', f.salaryType === k ? 'border-ink bg-ink text-on-ink' : 'border-line bg-surface')}>{l}</button>)}</div></div> : null}
           {([['baseSalary', 'Үндсэн цалин (сарын, ₮)'], ...(row.external ? [] : [['bonusSalary', 'Урамшууллын цалин (₮)'], ['dailyRate', '1 өдрийн цалин (₮) — 0 бол сарын цалин / хоногоор'], ...(f.salaryType === 'ORDER_BASED' ? [['oppRatePerOrder', '1 захиалга = (₮)']] : [])])] as [string, string][]).map(([k, l]) => (
             <label key={k} className="flex flex-col gap-1 text-[12.5px] font-semibold text-muted">{l}<input inputMode="numeric" value={f[k] ?? ''} onChange={(e) => setF({ ...f, [k]: digits(e.target.value) })} className="h-11 rounded-xl border border-line bg-surface px-3 text-ink" /></label>

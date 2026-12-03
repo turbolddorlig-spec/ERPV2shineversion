@@ -26,6 +26,11 @@ const KEY_CODE = 'salary.lockCode';
 export const EVAL_LABEL = 'Үнэлгээний цалин (автомат)';
 // Аудит #149: ахлах жолоочийн цалин энд (бараа зээл нь цалингаас суутгагдана); жолооч — «Тооцоо»-д
 const EXCLUDED_ROLES: Role[] = ['DRIVER', 'SUPER_ADMIN', 'SUPPLIER'];
+/** #225 (эзэн): Супер админ ч цалингийн самбарт (жишээ нь маркетингийн ажил хийдэг) — зөвхөн жолооч, нийлүүлэгч хасагдана */
+const NOT_STAFF: Role[] = ['DRIVER', 'SUPPLIER'];
+/** #225: цалингийн самбарын ангилал (шүүлтүүр) — олон эрхтэй хүнийг нэг л ангилалд */
+export const SALARY_GROUPS = { OPERATOR: 'Оператор', MARKETING: 'Маркетинг', WAREHOUSE: 'Агуулах', OTHER: 'Бусад' } as const;
+const defaultRole = (roles: Role[]) => roles.find((r) => !EXCLUDED_ROLES.includes(r)) ?? roles[0]!;
 export const DAY_TYPE_LABEL: Record<string, string> = { LEAVE: 'Чөлөөтэй', SICK: 'Өвчтэй', ABSENT: 'Тасалсан', DAY_OFF: 'Амарсан' };
 
 const assert = (a: UserActor) => { if (!canEdit(a.roles, 'salary')) throw forbidden('Ажилтны цалинг Супер админ, Админ, Нягтлан хөтөлнө'); };
@@ -88,8 +93,8 @@ async function staffOf(tx: Tx | typeof db, key: string, opts: { write?: boolean 
     if (!/^[0-9a-f-]{36}$/i.test(id)) throw badRequest('Ажилтан буруу');
     const u = await tx.user.findUnique({ where: { id }, select: { id: true, name: true, roles: true } });
     if (!u) throw notFound('Ажилтан олдсонгүй');
-    if (opts.write && u.roles.some((r) => EXCLUDED_ROLES.includes(r))) throw badRequest('Энэ хүний цалин энд бодогдохгүй (Супер админ, жолооч, нийлүүлэгч)', 'not_staff');
-    const role = u.roles.find((r) => !EXCLUDED_ROLES.includes(r)) ?? u.roles[0]!;
+    if (opts.write && u.roles.some((r) => NOT_STAFF.includes(r))) throw badRequest('Энэ хүний цалин энд бодогдохгүй (жолооч, нийлүүлэгч)', 'not_staff');
+    const role = defaultRole(u.roles);
     return { key, userId: u.id, externalId: null, name: u.name, role, roleLabel: u.roles.map((r) => ROLE_LABEL[r]).join(', '), roles: u.roles, external: false };
   }
   if (key.startsWith('x:')) {
@@ -120,7 +125,7 @@ export async function salaryBoard(actor: UserActor, ymIn?: string) {
   const pendingExt = recKeys.filter((x) => x.staffKey.startsWith('x:')).map((x) => Number(x.staffKey.slice(2))).filter(Number.isInteger);
   const pendingIds = [...new Set([...loanIds.map((x) => x.staffId), ...debtKeys.map((x) => x.staffKey.slice(2)), ...penIds.map((x) => x.userId), ...recKeys.filter((x) => x.staffKey.startsWith('u:')).map((x) => x.staffKey.slice(2))])];
   const [users, externals, configs, records, drvPen] = await Promise.all([
-    db.user.findMany({ where: { OR: [{ isActive: true }, { isActive: false, id: { in: pendingIds } }], NOT: { roles: { hasSome: EXCLUDED_ROLES } } }, select: { id: true, name: true, roles: true, phone: true, isActive: true }, orderBy: { name: 'asc' } }),
+    db.user.findMany({ where: { OR: [{ isActive: true }, { isActive: false, id: { in: pendingIds } }], NOT: { roles: { hasSome: NOT_STAFF } } }, select: { id: true, name: true, roles: true, phone: true, isActive: true }, orderBy: { name: 'asc' } }),
     db.externalStaff.findMany({ where: { OR: [{ isActive: true }, { id: { in: pendingExt } }] }, orderBy: { name: 'asc' } }),
     db.staffSalaryConfig.findMany(),
     db.staffSalaryRecord.findMany({ where: { periodStart: { in: [dateOnly(p1.start), dateOnly(p2.start)] } } }),
@@ -146,7 +151,8 @@ export async function salaryBoard(actor: UserActor, ymIn?: string) {
     return { configChanged: ch?.length ? ch : null, configNoSa: !!(snap && typeof snap === 'object' && (snap as Snap).none), configByName: by ?? null };
   };
   const rows = [
-    ...users.map((u) => { const c = cm.get(u.id); const role = u.roles.find((r) => !EXCLUDED_ROLES.includes(r)) ?? u.roles[0]!; return row(`u:${u.id}`, { name: u.name, phone: u.phone, role, roleLabel: u.roles.map((r) => ROLE_LABEL[r]).join(', ') + (u.isActive ? '' : ' · Идэвхгүй (тооцоо дутуу)'), external: false, configured: !!c, salaryType: c?.salaryType ?? 'FIXED', baseSalary: c?.baseSalary ?? 0, inactive: !u.isActive, bankAccount: c?.bankAccount ?? '', ...cfgFlags(c as unknown as Record<string, unknown>, c?.saSnapshot, c?.updatedByName) }); }),
+    // #225: тохируулсан ангилал (salaryGroup) байвал шүүлтүүрт түүгээр, үгүй бол эрхээс
+    ...users.map((u) => { const c = cm.get(u.id); const g = c?.salaryGroup && c.salaryGroup in SALARY_GROUPS ? c.salaryGroup as keyof typeof SALARY_GROUPS : null; const role = g ?? defaultRole(u.roles); return row(`u:${u.id}`, { name: u.name, phone: u.phone, role, roleLabel: (g ? `${SALARY_GROUPS[g]} · ` : '') + u.roles.map((r) => ROLE_LABEL[r]).join(', ') + (u.isActive ? '' : ' · Идэвхгүй (тооцоо дутуу)'), external: false, configured: !!c, salaryType: c?.salaryType ?? 'FIXED', baseSalary: c?.baseSalary ?? 0, inactive: !u.isActive, bankAccount: c?.bankAccount ?? '', ...cfgFlags(c as unknown as Record<string, unknown>, c?.saSnapshot, c?.updatedByName) }); }),
     ...externals.map((x) => row(`x:${x.id}`, { name: x.name, role: 'EXTERNAL', roleLabel: `Гадны · ${x.jobTitle}${x.isActive ? '' : ' · Хасагдсан (тооцоо дутуу)'}`, external: true, configured: true, salaryType: 'FIXED', baseSalary: x.baseSalary, inactive: !x.isActive, bankAccount: x.bankAccount, ...cfgFlags(x as unknown as Record<string, unknown>, x.saSnapshot, null) })),
   ];
   const tot = (i: 0 | 1) => rows.reduce((s, r) => s + (r.periods[i]?.transferSalary ?? 0), 0);
@@ -167,6 +173,10 @@ export async function setConfig(actor: UserActor, input: Record<string, unknown>
   if (!['FIXED', 'ORDER_BASED'].includes(salaryType)) throw badRequest('Цалин бодох төрөл буруу');
   const v = { baseSalary: cleanInt(input.baseSalary, 'Үндсэн цалин'), bonusSalary: cleanInt(input.bonusSalary, 'Урамшуулал'), oppRatePerOrder: cleanInt(input.oppRatePerOrder, '1 захиалгын хөлс', 1_000_000), dailyRate: cleanInt(input.dailyRate, '1 өдрийн цалин', 10_000_000) };
   const bankName = String(input.bankName ?? '').trim().slice(0, 60); const bankAccount = String(input.bankAccount ?? '').trim().slice(0, 40);
+  // #225: цалингийн ангилал — хоосон = эрхээс автоматаар
+  const sgRaw = input.salaryGroup === undefined || input.salaryGroup === null ? undefined : String(input.salaryGroup);
+  if (sgRaw !== undefined && sgRaw !== '' && !(sgRaw in SALARY_GROUPS)) throw badRequest('Ангилал буруу');
+  const salaryGroup = sgRaw === undefined ? undefined : sgRaw || null;
   // Аудит #146: Супер админ хадгалбал «анхны» утга шинэчлэгдэнэ; өөр хүн өөрчилбөл самбарт «Тохиргоо өөрчлөгдсөн»
   const cfgSnap = (o: Record<string, unknown>) => pick(o, Object.keys(CFG_FIELDS));
   if (st.external) {
@@ -181,8 +191,8 @@ export async function setConfig(actor: UserActor, input: Record<string, unknown>
   const cur = { salaryType, ...v, bankAccount };
   // Супер админ биш хүн анх үүсгэвэл «Супер админ тохируулаагүй»; өмнө нь Супер админы утга байхгүй байсан бол одоогийнхыг анхных гэж үзнэ
   const snap = isSA(actor) ? cfgSnap(cur) : before?.saSnapshot ? undefined : before ? cfgSnap(before as unknown as Record<string, unknown>) : { none: true };
-  await db.staffSalaryConfig.upsert({ where: { userId: st.userId! }, create: { userId: st.userId!, salaryType, ...v, bankName, bankAccount, updatedByName: actor.name, saSnapshot: snap as Prisma.InputJsonValue }, update: { salaryType, ...v, bankName, bankAccount, updatedByName: actor.name, ...(snap ? { saSnapshot: snap as Prisma.InputJsonValue } : {}) } });
-  await writeAudit(actor, 'salary.config', 'User', st.userId!, { staff: st.name, salaryType, ...v, bankName, bankAccount, from: before ? { salaryType: before.salaryType, baseSalary: before.baseSalary, bonusSalary: before.bonusSalary, oppRatePerOrder: before.oppRatePerOrder, dailyRate: before.dailyRate, bankName: before.bankName, bankAccount: before.bankAccount } : null }, db, ['salary', 'money']);
+  await db.staffSalaryConfig.upsert({ where: { userId: st.userId! }, create: { userId: st.userId!, salaryType, ...v, bankName, bankAccount, ...(salaryGroup !== undefined ? { salaryGroup } : {}), updatedByName: actor.name, saSnapshot: snap as Prisma.InputJsonValue }, update: { salaryType, ...v, bankName, bankAccount, ...(salaryGroup !== undefined ? { salaryGroup } : {}), updatedByName: actor.name, ...(snap ? { saSnapshot: snap as Prisma.InputJsonValue } : {}) } });
+  await writeAudit(actor, 'salary.config', 'User', st.userId!, { staff: st.name, salaryType, ...v, bankName, bankAccount, ...(salaryGroup !== undefined ? { salaryGroup } : {}), from: before ? { salaryGroup: before.salaryGroup, salaryType: before.salaryType, baseSalary: before.baseSalary, bonusSalary: before.bonusSalary, oppRatePerOrder: before.oppRatePerOrder, dailyRate: before.dailyRate, bankName: before.bankName, bankAccount: before.bankAccount } : null }, db, ['salary', 'money']);
   return { ok: true };
 }
 export async function getConfig(actor: UserActor, staffKey: unknown) {
@@ -190,7 +200,7 @@ export async function getConfig(actor: UserActor, staffKey: unknown) {
   const st = await staffOf(db, String(staffKey ?? ''));
   if (st.external) { const x = (await db.externalStaff.findUnique({ where: { id: st.externalId! } }))!; return { staff: st, config: { salaryType: 'FIXED', baseSalary: x.baseSalary, bonusSalary: 0, oppRatePerOrder: 0, dailyRate: 0, bankName: x.bankName, bankAccount: x.bankAccount } }; }
   const c = await db.staffSalaryConfig.findUnique({ where: { userId: st.userId! } });
-  return { staff: st, config: c ?? { salaryType: 'FIXED', baseSalary: 0, bonusSalary: 0, oppRatePerOrder: 0, dailyRate: 0, bankName: '', bankAccount: '' } };
+  return { staff: st, config: c ? { ...c, salaryGroup: c.salaryGroup ?? '' } : { salaryType: 'FIXED', baseSalary: 0, bonusSalary: 0, oppRatePerOrder: 0, dailyRate: 0, bankName: '', bankAccount: '', salaryGroup: '' } };
 }
 
 export async function addExternal(actor: UserActor, input: { name?: unknown; jobTitle?: unknown; baseSalary?: unknown }) {
