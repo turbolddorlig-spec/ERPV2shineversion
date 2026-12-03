@@ -71,12 +71,13 @@ export function ReturnsClient() {
             </button>
           ))}
         </section>
-        <section className="flex min-w-0 flex-col gap-3 lg:sticky lg:top-4 lg:max-h-[calc(100vh-2rem)] lg:self-start lg:overflow-y-auto">
+        {/* #224: өндөр хязгаартай баганад хэсгүүд агшихгүй (shrink-0) — «Сүүлийн 7 хоногт…», «Сүүлийн баримт» уртсахад барааны хүснэгт 1 мөр болж шахагддаг байв; баган өөрөө гүйлгэнэ */}
+        <section className="flex min-w-0 flex-col gap-3 lg:sticky lg:top-4 lg:max-h-[calc(100vh-2rem)] lg:self-start lg:overflow-y-auto [&>*]:shrink-0">
           {!d ? <p className="rounded-[14px] border border-dashed border-line px-4 py-12 text-center text-muted">Жолооч сонгоно уу</p> : (
             <>
               <div className="flex flex-wrap items-baseline justify-between gap-2"><h2 className="text-[18px] font-extrabold [overflow-wrap:anywhere]">{d.driver.name}</h2><span className="text-[13px] text-muted">Гарт {d.totals.balance} · буцаах {d.totals.returnable}</span></div>
               {!rows.length ? <Notice tone="info">Буцаах бараа алга (хүргэлтэд явж буй бараа л байна)</Notice> : (
-                <div className="overflow-x-auto rounded-[14px] border border-line bg-surface">
+                <div data-returns-table className="shrink-0 overflow-x-auto rounded-[14px] border border-line bg-surface">
                   <table className="w-full min-w-[560px] text-[13.5px]">
                     <thead className="bg-surface2 text-left text-[12px] text-muted"><tr><th className="px-3 py-2">Бараа</th><th className="px-2 py-2">Тавиур</th><th className="px-2 py-2 text-right">Буцаах</th><th className="px-3 py-2 text-right">Ирсэн</th></tr></thead>
                     <tbody className="divide-y divide-line">
@@ -105,7 +106,7 @@ export function ReturnsClient() {
                 </div>
               ) : null}
               {d.sources.length ? (
-                <div className="rounded-[14px] border border-line bg-surface p-3 text-[13px]">
+                <div className="shrink-0 rounded-[14px] border border-line bg-surface p-3 text-[13px]">
                   <b>Сүүлийн 7 хоногт яагаад:</b>
                   <p className="mt-1 text-muted [overflow-wrap:anywhere]">{d.sources.map((s) => `№${s.number} ${s.why}`).join(' · ')}</p>
                 </div>
