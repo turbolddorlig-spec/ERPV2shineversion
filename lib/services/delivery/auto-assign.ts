@@ -6,7 +6,7 @@ import { canAssignDrivers, canView } from '../../permissions';
 import { RURAL, UB, UB_DISTRICTS } from '../../geo';
 import { dateOnly, ubDay, ubDayStart } from '../../ubdate';
 import type { UserActor } from '../orders/core';
-import { assignCore } from './assign';
+import { assignCore, releaseAutoOrders } from './assign';
 import { addDays } from './core';
 
 /**
@@ -228,26 +228,30 @@ export async function reassignAuto(actor: UserActor) {
   if (running) throw conflict('Автомат хуваарилалт яг одоо ажиллаж байна — түр хүлээгээд дахин дарна уу', 'busy');
   running = true;
   try {
-    const since = ubDayStart(ubDay());
+    // #228c (эзэн): өдрөөс үл хамааран — одоо «Оноосон» төлөвтэй, сүүлд автоматаар оноогдсон захиалга
+    const orders = await db.order.findMany({ where: { status: 'ASSIGNED' }, select: { id: true, province: true, district: true, khoroo: true, driverId: true, handoverId: true } });
+    if (!orders.length) return { checked: 0, moved: 0, released: 0 };
     const logs = await db.$queryRaw<{ id: number }[]>`
       SELECT x."entityId"::int AS id FROM (
         SELECT DISTINCT ON (a."entityId") a."entityId", a.action FROM "AuditLog" a
         WHERE a."entityType" = 'Order' AND a.action IN ('order.assigned', 'order.picked_up', 'order.auto_assigned')
-          AND a."entityId" IN (SELECT "entityId" FROM "AuditLog" WHERE action = 'order.auto_assigned' AND at >= ${since})
+          AND a."entityId" = ANY(${orders.map((o) => String(o.id))}::text[])
         ORDER BY a."entityId", a.id DESC) x
       WHERE x.action = 'order.auto_assigned'`;
-    const ids = logs.map((x) => x.id);
-    if (!ids.length) return { checked: 0, moved: 0 };
-    const orders = await db.order.findMany({ where: { id: { in: ids }, status: 'ASSIGNED' }, select: { id: true, province: true, district: true, khoroo: true, driverId: true, handoverId: true } });
+    const autoIds = new Set(logs.map((x) => x.id));
     const hs = await db.handover.findMany({ where: { id: { in: orders.map((o) => o.handoverId).filter((x): x is number => !!x) } }, select: { id: true, status: true } });
     const given = new Set(hs.filter((h) => h.status === 'HANDED_OVER' || h.status === 'RECEIVED').map((h) => h.id));
-    const cand = orders.filter((o) => !o.handoverId || !given.has(o.handoverId));
-    if (!cand.length) return { checked: 0, moved: 0 };
+    const all = orders.filter((o) => autoIds.has(o.id) && (!o.handoverId || !given.has(o.handoverId)));
+    if (!all.length) return { checked: 0, moved: 0, released: 0 };
+    // Хороо сонгоогүй УБ захиалга → «Хуваарилаагүй» рүү (ахлах гараар онооно)
+    const noK = all.filter((o) => o.province === UB && o.khoroo == null);
+    const released = noK.length ? await releaseAutoOrders(actor, noK.map((o) => o.id), 'Хороо сонгоогүй — автомат хуваарилалтаас буцаав') : 0;
+    const cand = all.filter((o) => !(o.province === UB && o.khoroo == null));
     const { pick, dm } = await planFor(cand, cand);
     const cur = new Map(cand.map((o) => [o.id, o.driverId]));
     for (const [id, x] of [...pick]) if (cur.get(id) === x.driverId) pick.delete(id);
     const moved = await applyPlan(actor, pick, dm);
-    await writeAudit(actor, 'driver.auto_reassigned', 'AppSetting', KEY, { checked: cand.length, moved }, db, ['delivery']);
-    return { checked: cand.length, moved };
+    await writeAudit(actor, 'driver.auto_reassigned', 'AppSetting', KEY, { checked: all.length, moved, released }, db, ['delivery']);
+    return { checked: all.length, moved, released };
   } finally { running = false; }
 }

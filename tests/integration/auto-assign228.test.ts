@@ -124,4 +124,23 @@ describe('#228 автомат хуваарилалт', () => {
     // дахин дарвал өөрчлөлтгүй
     expect((await AA.reassignAuto(lead)).moved).toBe(0);
   });
+
+  it('#228c дахин хуваарилах: өчигдөр автоматаар оноогдсон ч хамрагдана; хороогүй нь «Хуваарилаагүй» рүү буцна', async () => {
+    // Өмнөх хувилбараар (хороогүй ч) өчигдөр автоматаар оноогдсон 2 захиалга
+    const nk = await order({ district: 'Чингэлтэй', khoroo: null });
+    const k = await order({ district: 'Чингэлтэй', khoroo: 8 });
+    await L.assignCore(lead, [nk.id, k.id], { id: bold.id, name: bold.name }, { auto: new Map([[nk.id, 'бүс: Чингэлтэй (бүх хороо)'], [k.id, 'бүс: Чингэлтэй (бүх хороо)']]) });
+    // (AuditLog-ийг засах боломжгүй — өдрийн хязгаар байхгүй тул огноо хамаагүй)
+    expect([await driverOf(nk.id), await driverOf(k.id)]).toEqual([bold.id, bold.id]);
+    await AA.setDriverZones(lead, { driverId: bataa.id, zones: [{ province: 'Улаанбаатар', district: 'Чингэлтэй', khoroo: 8 }] });
+    const r = await AA.reassignAuto(lead);
+    expect([r.checked, r.moved, r.released]).toEqual([2, 1, 1]);
+    expect([await driverOf(nk.id), await driverOf(k.id)]).toEqual([null, bataa.id]);
+    expect((await db.order.findUniqueOrThrow({ where: { id: nk.id } })).status).toBe('NEW');
+    expect(await db.auditLog.count({ where: { action: 'order.auto_released', entityId: String(nk.id) } })).toBe(1);
+    // буцсан захиалгыг дахин дарахад оноохгүй
+    const r2 = await AA.reassignAuto(lead);
+    expect([r2.moved, r2.released]).toEqual([0, 0]);
+    expect(await driverOf(nk.id)).toBeNull();
+  });
 });

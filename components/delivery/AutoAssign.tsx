@@ -29,11 +29,11 @@ export function AutoAssignBar({ onDone }: { onDone?: () => void }) {
   const [ok, setOk] = useState<string | null>(null);
   if (!v?.canEdit) return null;
   const act = async (action: 'start' | 'stop' | 'reassign') => {
-    if (action === 'reassign' && !confirm('Өнөөдөр автоматаар оноогдсон (падаан нь өгөгдөөгүй) захиалгыг одоогийн бүсээр дахин хуваарилах уу?\n\nАхлахын гараар оноосон, жолоочийн өөрөө авсан захиалгад хүрэхгүй.')) return;
+    if (action === 'reassign' && !confirm('Автоматаар оноогдсон (падаан нь өгөгдөөгүй) захиалгыг одоогийн бүсээр дахин хуваарилах уу?\n\nХороо сонгоогүй захиалга «Хуваарилаагүй» рүү буцна.\nАхлахын гараар оноосон, жолоочийн өөрөө авсан захиалгад хүрэхгүй.')) return;
     setBusy(true); setErr(null); setOk(null);
     try {
-      const r = await api<{ assigned?: number; left?: number; byZone?: number; byHistory?: number; checked?: number; moved?: number }>('/api/driver-lead/zones', { method: 'POST', json: { action } });
-      if (action === 'reassign') setOk(`🔁 Өнөөдөр автоматаар оноогдсон ${r.checked ?? 0} захиалгаас ${r.moved ?? 0} нь шинэ бүсээр өөр жолоочид шилжлээ.`);
+      const r = await api<{ assigned?: number; left?: number; byZone?: number; byHistory?: number; checked?: number; moved?: number; released?: number }>('/api/driver-lead/zones', { method: 'POST', json: { action } });
+      if (action === 'reassign') setOk(`🔁 Автоматаар оноогдсон ${r.checked ?? 0} захиалгаас ${r.moved ?? 0} нь шинэ бүсээр өөр жолоочид шилжлээ${r.released ? `, хороогүй ${r.released} нь «Хуваарилаагүй» рүү буцлаа — гараар онооно уу` : ''}.`);
       if (action === 'start') setOk(`🤖 ${r.assigned ?? 0} захиалга автоматаар оноогдлоо (бүсээр ${r.byZone ?? 0}, түүхээр ${r.byHistory ?? 0})${r.left ? ` · ${r.left} нь тохирох жолоочгүй — гараар` : ''}. 00:00 хүртэл шинээр орж ирснийг ч онооно.`);
       await load(); onDone?.();
     } catch (e) { setErr(msg(e)); } finally { setBusy(false); }

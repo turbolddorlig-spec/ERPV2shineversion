@@ -326,6 +326,34 @@ async function dateChunk(actor: UserActor, ids: number[], date: string) {
   });
 }
 
+/** #228c (эзэн): автоматаар оноосон хороогүй захиалгыг жолоочоос чөлөөлж «Хуваарилаагүй» болгоно. Өгөгдсөн падаантайг алгасна */
+export async function releaseAutoOrders(actor: UserActor, ids: number[], note: string) {
+  let released = 0;
+  try {
+    const sorted = [...ids].sort((a, b) => a - b);
+    for (let i = 0; i < sorted.length; i += 50) {
+      released += await inTx(async (tx) => {
+        const chunk = sorted.slice(i, i + 50);
+        const locked = await lockChunkDrivers(tx, chunk, []);
+        await lockOrders(tx, chunk);
+        const orders = await tx.order.findMany({ where: { id: { in: chunk } }, orderBy: { id: 'asc' } });
+        const given = await givenHandovers(tx, orders);
+        let n = 0;
+        for (const o of orders) {
+          if (o.status !== 'ASSIGNED' || !o.driverId || !locked.has(o.driverId)) continue;
+          if (o.handoverId && given.has(o.handoverId)) continue;
+          if (o.handoverId) await removeFromHandover(tx, o.id, note);
+          await tx.order.update({ where: { id: o.id }, data: { status: 'NEW', driverId: null, driverName: null, assignedAt: null, version: { increment: 1 } } });
+          await writeAudit(actor, 'order.auto_released', 'Order', String(o.id), { number: o.number, from: o.driverName, note }, tx, ['order', 'delivery']);
+          n++;
+        }
+        return n;
+      });
+    }
+    return released;
+  } finally { bustCounts(); kpiCache = null; bustUnassignedAlert(); }
+}
+
 export async function getLeadOrder(actor: UserActor, id: number) {
   assertView(actor);
   const o = await db.order.findUnique({ where: { id }, include: { lines: true } });
