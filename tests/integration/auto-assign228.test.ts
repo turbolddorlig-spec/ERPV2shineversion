@@ -54,9 +54,10 @@ describe('#228 автомат хуваарилалт', () => {
     const a = await order({ district: 'Чингэлтэй', khoroo: 8 });
     const b = await order({ district: 'Сонгинохайрхан', khoroo: 13 });
     const c = await order({ district: 'Баянзүрх', khoroo: 1 }); // бүсгүй, түүхгүй
+    const nk = await order({ district: 'Сонгинохайрхан', khoroo: null }); // хороо сонгоогүй → оноохгүй (Дорж бүх дүүрэгтэй ч)
     const r = await AA.startAutoAssign(lead);
-    expect([r.assigned, r.left, r.byZone]).toEqual([2, 1, 2]);
-    expect([await driverOf(a.id), await driverOf(b.id), await driverOf(c.id)]).toEqual([bataa.id, dorj.id, null]);
+    expect([r.assigned, r.left, r.byZone]).toEqual([2, 2, 2]);
+    expect([await driverOf(a.id), await driverOf(b.id), await driverOf(c.id), await driverOf(nk.id)]).toEqual([bataa.id, dorj.id, null, null]);
     const au = await db.auditLog.findFirstOrThrow({ where: { action: 'order.auto_assigned', entityId: String(a.id) } });
     expect(String((au.details as { auto: string }).auto)).toContain('Чингэлтэй 8-р хороо');
     // хоёр жолооч нэг хороонд — бага ачаалалтай нь (Болд 0 < Батаа 1)

@@ -44,7 +44,7 @@ export function AutoAssignBar({ onDone }: { onDone?: () => void }) {
       <div className="flex flex-wrap items-center gap-2">
         {active
           ? <span className="min-w-0 flex-1 text-[13.5px] font-bold text-ok-ink [overflow-wrap:anywhere]">🤖 Автомат хуваарилалт идэвхтэй — 00:00 хүртэл ({v.auto!.byName}, {ubDateTime(v.auto!.startedAt)}-аас)</span>
-          : <span className="min-w-0 flex-1 text-[13px] text-muted [overflow-wrap:anywhere]">🤖 Жолоочид бүрэн гарсны дараа дарвал хуваарилаагүй захиалгыг бүсээр онооно, 00:00 хүртэл шинээр орж ирснийг ч.</span>}
+          : <span className="min-w-0 flex-1 text-[13px] text-muted [overflow-wrap:anywhere]">🤖 Жолоочид бүрэн гарсны дараа дарвал хуваарилаагүй захиалгыг бүсээр онооно, 00:00 хүртэл шинээр орж ирснийг ч. Хороо сонгоогүй УБ захиалга оноогдохгүй — гараар.</span>}
         {active
           ? <Button size="sm" loading={busy} onClick={() => void act('stop')}>Зогсоох</Button>
           : <Button size="sm" variant="primary" data-auto-start loading={busy} disabled={v.notOut.length > 0} onClick={() => void act('start')}>🤖 Автоматаар хуваарилах</Button>}

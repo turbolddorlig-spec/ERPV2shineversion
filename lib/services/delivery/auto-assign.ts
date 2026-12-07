@@ -171,6 +171,8 @@ async function planFor(orders: Target[], exclude: { id: number; driverId: string
   const least = (ids: string[]) => ids.sort((a, b) => (load.get(a) ?? 0) - (load.get(b) ?? 0) || dm.get(a)!.name.localeCompare(dm.get(b)!.name))[0]!;
   const pick = new Map<number, { driverId: string; why: string; zone: boolean }>();
   for (const o of orders) {
+    // Эзэн: УБ-ын захиалгад хороо сонгоогүй бол автоматаар оноохгүй (буруу танихаас сэргийлнэ) — ахлах гараар онооно
+    if (o.province === UB && o.khoroo == null) continue;
     let driverId: string | null = null; let why = ''; let zone = false;
     const zc = zones.filter((z) => o.province === UB
       ? z.province === UB && z.district === o.district && (z.khoroo === null || z.khoroo === o.khoroo)
