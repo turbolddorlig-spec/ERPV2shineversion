@@ -1669,3 +1669,10 @@ model SupplierNoticeRead {
 
   @@id([noticeId, shopId])
 }
+
+/// #227 (эзэн): «50-аас доош» жагсаалтаас Супер админ нуусан хувилбар (дахиж зарахгүй) — агуулахын хүнд харагдахгүй, буцаатал
+model LowStockHidden {
+  variantId    Int      @id
+  hiddenAt     DateTime @default(now())
+  hiddenByName String
+}

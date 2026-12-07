@@ -8,6 +8,7 @@ const TABS = [
   { href: '/warehouse/refill', label: 'Дүүргэлт' },
   { href: '/warehouse/transfers', label: 'Шилжүүлэг' },
   { href: '/warehouse/counts', label: 'Тооллого' },
+  { href: '/warehouse/low-stock', label: '📉 Бага үлдэгдэл' },
   { href: '/warehouse/moves', label: 'Хөдөлгөөн' },
   { href: '/warehouse/issues', label: 'Зарлага хянах' },
   { href: '/loans', label: 'Бараа зээл' },
