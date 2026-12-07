@@ -5,6 +5,7 @@ import { Button } from '@/components/ui/Button';
 import { Modal } from '@/components/ui/Modal';
 import { Notice } from '@/components/ui/Notice';
 import { Icon } from '@/components/icons';
+import { AutoAssignBar, ZonesTab } from './AutoAssign';
 import { api, ApiError } from '@/components/ui/api';
 import { Thumb } from '@/components/products/ProductsClient';
 import { OperatorNote, StatusChip, type OItem } from '@/components/orders/OrdersClient';
@@ -300,7 +301,7 @@ function ByDayDrawer({ open, onClose }: { open: boolean; onClose: () => void }) 
 
 /** Ахлах жолооч: «Бүх захиалга» (хуваарилах) · «Жолоочийн гүйцэтгэл» · «График» (хуучин шиг) */
 export function DriverLeadClient() {
-  const [tab, setTab] = useState<'orders' | 'performance' | 'chart'>('orders');
+  const [tab, setTab] = useState<'orders' | 'zones' | 'performance' | 'chart'>('orders');
   const [drivers, setDrivers] = useState<{ id: string; name: string }[]>([]);
   useEffect(() => { if (tab !== 'orders' && !drivers.length) api<{ items: { id: string; name: string }[] }>('/api/driver-lead/drivers').then((r) => setDrivers(r.items)).catch(() => undefined); }, [tab, drivers.length]);
   return (
@@ -308,12 +309,12 @@ export function DriverLeadClient() {
       <div data-page-band className="page-band rounded-[16px] px-4 py-3.5 shadow-card md:px-5 md:py-4"><h1 className="text-[24px] font-extrabold tracking-tight">Ахлах жолооч</h1><p className="band-sub text-[12.5px]">Жолооч хуваарилалт болон гүйцэтгэл</p></div>
       <StrayAlert />
       <div className="flex gap-1.5 overflow-x-auto" role="tablist" data-overflow-ok>
-        {([['orders', 'Бүх захиалга'], ['performance', 'Жолоочийн гүйцэтгэл'], ['chart', 'График']] as const).map(([k, l]) => (
+        {([['orders', 'Бүх захиалга'], ['zones', '🗺 Жолоочийн бүс'], ['performance', 'Жолоочийн гүйцэтгэл'], ['chart', 'График']] as const).map(([k, l]) => (
           <button key={k} role="tab" aria-selected={tab === k} onClick={() => setTab(k)}
             className={clsx('h-10 shrink-0 rounded-full border px-4 text-[13.5px] font-bold', tab === k ? 'border-ink bg-ink text-on-ink' : 'border-line bg-surface text-muted')}>{l}</button>
         ))}
       </div>
-      {tab === 'orders' ? <AssignView /> : tab === 'performance' ? <PerformanceTab drivers={drivers} /> : <ChartTab drivers={drivers} />}
+      {tab === 'orders' ? <><AutoAssignBar /><AssignView /></> : tab === 'zones' ? <ZonesTab /> : tab === 'performance' ? <PerformanceTab drivers={drivers} /> : <ChartTab drivers={drivers} />}
     </div>
   );
 }

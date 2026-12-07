@@ -148,7 +148,7 @@ export async function assignOrders(actor: UserActor, input: { ids?: unknown; dri
  * Хуваарилах дүрэм (ахлах жолооч ба жолоочийн «Авах» (Pickup, Модуль 5) хоёулаа үүгээр):
  * pickup = жолооч өөрөө — зөвхөн хуваарилаагүй «Шинэ» захиалгыг авна (өөр жолоочийнхыг булаахгүй).
  */
-export async function assignCore(actor: UserActor, ids: number[], driver: { id: string; name: string }, opts: { pickup?: boolean } = {}) {
+export async function assignCore(actor: UserActor, ids: number[], driver: { id: string; name: string }, opts: { pickup?: boolean; auto?: Map<number, string> } = {}) {
   // Аудит #141: олон захиалгыг 50-аар хэсэгчилж тус бүр богино гүйлгээгээр — нийтлэг түгжээг удаан барихгүй
   // Аудит #145: хэсэг дундуур алдаа гарвал өмнөх хэсгүүд хадгалагдсан тул «хэсэгчлэн амжилттай»-г зөв буцаана; кэш үргэлж цэвэрлэнэ
   const out = { assigned: [] as Awaited<ReturnType<typeof assignChunk>>['assigned'], skipped: [] as Awaited<ReturnType<typeof assignChunk>>['skipped'], failed: null as null | { count: number; message: string } };
@@ -177,7 +177,7 @@ async function lockChunkDrivers(tx: Tx, ids: number[], extra: string[]) {
   return lockDrivers(tx, [...extra, ...pre.map((o) => o.driverId)]);
 }
 
-async function assignChunk(actor: UserActor, ids: number[], driver: { id: string; name: string }, opts: { pickup?: boolean; batchTomorrow?: boolean }) {
+async function assignChunk(actor: UserActor, ids: number[], driver: { id: string; name: string }, opts: { pickup?: boolean; batchTomorrow?: boolean; auto?: Map<number, string> }) {
   return inTx(async (tx) => {
     const locked = await lockChunkDrivers(tx, ids, [driver.id]);
     await lockOrders(tx, ids);
@@ -207,8 +207,10 @@ async function assignChunk(actor: UserActor, ids: number[], driver: { id: string
       // «Тэр өдрийн падаан өгөгдсөн тул маргааш» тэмдэг хэвээр (дэлгэцэнд харуулдаг)
       const placed = { ...placed0, movedNextDay: placed0.movedNextDay || (d0 <= today && overdue!.moved) };
       await tx.order.update({ where: { id: o.id }, data: { status: 'ASSIGNED', driverId: driver.id, driverName: driver.name, assignedAt: new Date(), outForDeliveryAt: null, version: { increment: 1 } } });
-      await writeAudit(actor, opts.pickup ? 'order.picked_up' : 'order.assigned', 'Order', String(o.id), {
-        number: o.number, from: o.driverName ?? null, to: driver.name, date: placed.date, ...(placed.movedNextDay ? { note: 'Тэр өдрийн падаан өгөгдсөн тул маргааш' } : {}),
+      // #228: автомат хуваарилалт — түүхэнд «Автоматаар оноосон (бүс / түүх)»
+      const autoWhy = opts.auto?.get(o.id);
+      await writeAudit(actor, opts.pickup ? 'order.picked_up' : autoWhy ? 'order.auto_assigned' : 'order.assigned', 'Order', String(o.id), {
+        number: o.number, from: o.driverName ?? null, to: driver.name, date: placed.date, ...(placed.movedNextDay ? { note: 'Тэр өдрийн падаан өгөгдсөн тул маргааш' } : {}), ...(autoWhy ? { auto: autoWhy } : {}),
       }, tx, ['order', 'delivery']);
       done.push({ id: o.id, number: o.number, date: placed.date, movedNextDay: placed.movedNextDay });
     }

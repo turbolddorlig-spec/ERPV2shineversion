@@ -24,7 +24,7 @@ interface Detail extends OItem {
   can: { edit: boolean; markPaid: boolean; saCancel?: boolean; saPaid?: boolean };
 }
 const ACTION: Record<string, string> = {
-  'order.created': 'Үүсгэсэн', 'order.sms_sent': 'SMS илгээсэн', 'order.sms_failed': 'SMS явсангүй', 'order.updated': 'Засварласан', 'order.cancelled': 'Цуцалсан', 'order.paid': 'Мөнгө орсон', 'order.paid_undone': '«Мөнгө орсон» буцаасан', 'order.deadline_extended': 'Төлбөрийн хугацаа сунгасан', 'order.assigned': 'Жолоочид оноосон', 'order.picked_up': 'Жолооч өөрөө авсан', 'order.delivered': 'Хүргэсэн', 'order.redelivered': 'Хүргэсэн болгосон', 'order.delivery_undone': 'Хүргэсний дараа буцаасан', 'order.driver_cancelled': 'Жолооч цуцалсан', 'order.postponed': 'Маргааш (жолооч)', 'order.postpone_undone': '«Маргааш»-ийг буцаасан', 'order.issue_reported': 'Опп-руу явуулсан (асуудал)', 'order.issue_fixed': 'Асуудал зассан', 'order.issue_cancelled': 'Асуудлаар цуцалсан',
+  'order.created': 'Үүсгэсэн', 'order.sms_sent': 'SMS илгээсэн', 'order.sms_failed': 'SMS явсангүй', 'order.updated': 'Засварласан', 'order.cancelled': 'Цуцалсан', 'order.paid': 'Мөнгө орсон', 'order.paid_undone': '«Мөнгө орсон» буцаасан', 'order.deadline_extended': 'Төлбөрийн хугацаа сунгасан', 'order.assigned': 'Жолоочид оноосон', 'order.picked_up': 'Жолооч өөрөө авсан', 'order.auto_assigned': 'Автоматаар оноосон', 'order.delivered': 'Хүргэсэн', 'order.redelivered': 'Хүргэсэн болгосон', 'order.delivery_undone': 'Хүргэсний дараа буцаасан', 'order.driver_cancelled': 'Жолооч цуцалсан', 'order.postponed': 'Маргааш (жолооч)', 'order.postpone_undone': '«Маргааш»-ийг буцаасан', 'order.issue_reported': 'Опп-руу явуулсан (асуудал)', 'order.issue_fixed': 'Асуудал зассан', 'order.issue_cancelled': 'Асуудлаар цуцалсан',
 };
 const FIELD: Record<string, string> = { phone: 'Утас', extraPhone: 'Нэмэлт утас', province: 'Аймаг/хот', district: 'Дүүрэг', khoroo: 'Хороо', addressDetail: 'Хаяг', note: 'Тэмдэглэл', pageId: 'Пэйж', deliveryDate: 'Хүргэх өдөр', total: 'Дүн', deliveryFee: 'Хүргэлт', lines: 'Бараа' };
 const CANCEL = [{ v: 'CUSTOMER_CANCELLED', l: 'Үйлчлүүлэгч болисон' }, { v: 'DUPLICATE', l: 'Давхар захиалга' }, { v: 'OUT_OF_STOCK', l: 'Бараа дутуу' }, { v: 'NO_ANSWER', l: 'Утас авахгүй' }, { v: 'OTHER', l: 'Бусад' }];
@@ -113,7 +113,7 @@ export function OrderDetail({ id }: { id: number }) {
                   <p className="font-bold">{ACTION[h.action] ?? h.action}{h.tags.includes('discount') ? <span className="ml-1 text-warn">· хөнгөлөлт</span> : null}</p>
                   <p className="text-subtle">{h.actorName} · {ubDateTime(h.at)}</p>
                   {Object.entries(ch).map(([k, v]) => <p key={k} className="text-muted">{FIELD[k] ?? k}: {k === 'lines' ? (v.to as string[]).join('; ') : `${String(v.from ?? '—')} → ${String(v.to ?? '—')}`}</p>)}
-                  {typeof d.note === 'string' ? <p className="text-muted">{d.note}</p> : null}
+                  {typeof d.note === 'string' ? <p className="text-muted">{d.note}</p> : null}{typeof d.auto === 'string' ? <p className="text-muted">🤖 {d.auto}</p> : null}
                   {typeof d.feeReason === 'string' ? <p className="text-warn">Хүргэлт: {d.feeReason}</p> : null}
                 </li>
               );

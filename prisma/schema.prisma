@@ -1002,6 +1002,8 @@ model DriverSetting {
   userId    String   @id @db.Uuid
   /// Итгэлтэй жолооч — нягтлан тэмдэглэхгүй ч өдөр бүр OKEY
   trusted   Boolean  @default(false)
+  /// #228 (эзэн): «Бүс идэвхтэй» — амралттай / өвчтэй бол унтраана (автомат хуваарилалтад оноогдохгүй)
+  zoneActive Boolean @default(true)
   updatedAt DateTime @updatedAt
   updatedBy String?
 }
@@ -1675,4 +1677,18 @@ model LowStockHidden {
   variantId    Int      @id
   hiddenAt     DateTime @default(now())
   hiddenByName String
+}
+
+/// #228 (эзэн): жолоочийн бүс — УБ: дүүрэг + хороо (хороо хоосон = бүх дүүрэг); орон нутаг: аймаг (district хоосон). Автомат хуваарилалт энүүгээр
+model DriverZone {
+  id            Int      @id @default(autoincrement())
+  driverId      String   @db.Uuid
+  province      String
+  district      String?
+  khoroo        Int?
+  createdAt     DateTime @default(now())
+  createdByName String
+
+  @@index([driverId])
+  @@index([province, district, khoroo])
 }
