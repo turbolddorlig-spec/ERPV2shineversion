@@ -1,7 +1,7 @@
 import type { NextRequest } from 'next/server';
 import { errorResponse, json, requireApiUser } from '@/lib/http';
 import { notFound } from '@/lib/errors';
-import { driversNotOut, setDriverZones, setZoneActive, startAutoAssign, stopAutoAssign, zonesView } from '@/lib/services/delivery/auto-assign';
+import { driversNotOut, reassignAuto, setDriverZones, setZoneActive, startAutoAssign, stopAutoAssign, zonesView } from '@/lib/services/delivery/auto-assign';
 
 export const dynamic = 'force-dynamic';
 
@@ -23,6 +23,7 @@ export async function POST(req: NextRequest) {
     if (b.action === 'active') return json(await setZoneActive(ctx.actor, b));
     if (b.action === 'start') return json(await startAutoAssign(ctx.actor));
     if (b.action === 'stop') return json(await stopAutoAssign(ctx.actor));
+    if (b.action === 'reassign') return json(await reassignAuto(ctx.actor));
     throw notFound();
   } catch (e) { return errorResponse(e); }
 }

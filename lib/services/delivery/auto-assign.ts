@@ -150,54 +150,102 @@ export async function autoAssignTick() {
 }
 
 let running = false;
+type Target = { id: number; province: string; district: string | null; khoroo: number | null };
+/** Захиалга бүрд жолооч сонгох төлөвлөгөө: бүс → түүх. exclude — эдгээр захиалгыг одоогийн ачааллаас хасна (дахин хуваарилахад) */
+async function planFor(orders: Target[], exclude: { id: number; driverId: string | null }[] = []) {
+  const drivers = (await activeDrivers()).filter((d) => d.zoneActive);
+  const dm = new Map(drivers.map((d) => [d.id, d]));
+  const zones = (await db.driverZone.findMany()).filter((z) => dm.has(z.driverId));
+  // Ачаалал: оноогдсон, хүргэлтэнд гараагүй захиалга
+  const loads = await db.order.groupBy({ by: ['driverId'], where: { status: 'ASSIGNED', driverId: { in: [...dm.keys()] } }, _count: true });
+  const load = new Map(loads.map((l) => [l.driverId!, l._count]));
+  for (const x of exclude) if (x.driverId && load.has(x.driverId)) load.set(x.driverId, Math.max(0, load.get(x.driverId)! - 1));
+  // Түүх: сүүлийн 30 хоногт хүргэсэн (хороо / аймгаар)
+  const hist = await db.$queryRaw<{ province: string; district: string | null; khoroo: number | null; driverId: string; n: number }[]>`
+    SELECT province, district, khoroo, "driverId", count(*)::int AS n FROM "Order"
+    WHERE status = 'DELIVERED' AND "deliveredAt" >= ${new Date(Date.now() - 30 * 86_400_000)} AND "driverId" IS NOT NULL
+    GROUP BY 1, 2, 3, 4`;
+  const hk = (p: string, d: string | null, k: number | null) => (p === UB ? `${p}|${d ?? ''}|${k ?? ''}` : p);
+  const histBy = new Map<string, { driverId: string; n: number }[]>();
+  for (const h of hist) { if (!dm.has(h.driverId)) continue; const k = hk(h.province, h.district, h.khoroo); const a = histBy.get(k) ?? []; a.push({ driverId: h.driverId, n: h.n }); histBy.set(k, a); }
+  const least = (ids: string[]) => ids.sort((a, b) => (load.get(a) ?? 0) - (load.get(b) ?? 0) || dm.get(a)!.name.localeCompare(dm.get(b)!.name))[0]!;
+  const pick = new Map<number, { driverId: string; why: string; zone: boolean }>();
+  for (const o of orders) {
+    let driverId: string | null = null; let why = ''; let zone = false;
+    const zc = zones.filter((z) => o.province === UB
+      ? z.province === UB && z.district === o.district && (z.khoroo === null || z.khoroo === o.khoroo)
+      : z.province === o.province);
+    if (zc.length) {
+      driverId = least([...new Set(zc.map((z) => z.driverId))]);
+      const z = zc.find((x) => x.driverId === driverId)!;
+      why = `бүс: ${z.province === UB ? `${z.district}${z.khoroo ? ` ${z.khoroo}-р хороо` : ' (бүх хороо)'}` : z.province}`; zone = true;
+    } else {
+      const h = (histBy.get(hk(o.province, o.district, o.khoroo)) ?? []).sort((a, b) => b.n - a.n);
+      if (h.length) { driverId = h[0]!.driverId; why = `түүх: сүүлийн 30 хоногт энд ${h[0]!.n} хүргэлт`; }
+    }
+    if (!driverId) continue;
+    load.set(driverId, (load.get(driverId) ?? 0) + 1);
+    pick.set(o.id, { driverId, why, zone });
+  }
+  return { pick, dm };
+}
+
+async function applyPlan(actor: UserActor, pick: Map<number, { driverId: string; why: string }>, dm: Map<string, { id: string; name: string }>) {
+  const by = new Map<string, Map<number, string>>();
+  for (const [id, x] of pick) { const m = by.get(x.driverId) ?? new Map<number, string>(); m.set(id, x.why); by.set(x.driverId, m); }
+  let assigned = 0;
+  for (const [driverId, m] of by) {
+    const d = dm.get(driverId)!;
+    try { const r = await assignCore(actor, [...m.keys()], { id: d.id, name: d.name }, { auto: m }); assigned += r.assigned.length; }
+    catch (e) { console.error('[auto-assign]', d.name, (e as Error).message); }
+  }
+  return assigned;
+}
+
 /** Хуваарилаагүй «Шинэ» (маргааш ба хоцорсон) захиалгыг бүс → түүх дарааллаар онооно */
 export async function runAutoAssign(actor: UserActor) {
   if (running) return { assigned: 0, left: 0, byZone: 0, byHistory: 0 };
   running = true;
   try {
     const tomorrow = dateOnly(ubDay(new Date(), 1));
-    const orders = await db.order.findMany({ where: { status: 'NEW', driverId: null, deliveryDate: { lte: tomorrow } }, select: { id: true, number: true, province: true, district: true, khoroo: true }, orderBy: { id: 'asc' }, take: 2000 });
+    const orders = await db.order.findMany({ where: { status: 'NEW', driverId: null, deliveryDate: { lte: tomorrow } }, select: { id: true, province: true, district: true, khoroo: true }, orderBy: { id: 'asc' }, take: 2000 });
     if (!orders.length) return { assigned: 0, left: 0, byZone: 0, byHistory: 0 };
-    const drivers = (await activeDrivers()).filter((d) => d.zoneActive);
-    const dm = new Map(drivers.map((d) => [d.id, d]));
-    const zones = (await db.driverZone.findMany()).filter((z) => dm.has(z.driverId));
-    // Ачаалал: оноогдсон, хүргэлтэнд гараагүй захиалга
-    const loads = await db.order.groupBy({ by: ['driverId'], where: { status: 'ASSIGNED', driverId: { in: [...dm.keys()] } }, _count: true });
-    const load = new Map(loads.map((l) => [l.driverId!, l._count]));
-    // Түүх: сүүлийн 30 хоногт хүргэсэн (хороо / аймгаар)
-    const hist = await db.$queryRaw<{ province: string; district: string | null; khoroo: number | null; driverId: string; n: number }[]>`
-      SELECT province, district, khoroo, "driverId", count(*)::int AS n FROM "Order"
-      WHERE status = 'DELIVERED' AND "deliveredAt" >= ${new Date(Date.now() - 30 * 86_400_000)} AND "driverId" IS NOT NULL
-      GROUP BY 1, 2, 3, 4`;
-    const hk = (p: string, d: string | null, k: number | null) => (p === UB ? `${p}|${d ?? ''}|${k ?? ''}` : p);
-    const histBy = new Map<string, { driverId: string; n: number }[]>();
-    for (const h of hist) { if (!dm.has(h.driverId)) continue; const k = hk(h.province, h.district, h.khoroo); const a = histBy.get(k) ?? []; a.push({ driverId: h.driverId, n: h.n }); histBy.set(k, a); }
-    const least = (ids: string[]) => ids.sort((a, b) => (load.get(a) ?? 0) - (load.get(b) ?? 0) || dm.get(a)!.name.localeCompare(dm.get(b)!.name))[0]!;
-    const plan = new Map<string, Map<number, string>>();
-    let byZone = 0, byHistory = 0;
-    for (const o of orders) {
-      let driverId: string | null = null; let why = '';
-      const zc = zones.filter((z) => o.province === UB
-        ? z.province === UB && z.district === o.district && (z.khoroo === null || z.khoroo === o.khoroo)
-        : z.province === o.province);
-      if (zc.length) {
-        driverId = least([...new Set(zc.map((z) => z.driverId))]);
-        const z = zc.find((x) => x.driverId === driverId)!;
-        why = `бүс: ${z.province === UB ? `${z.district}${z.khoroo ? ` ${z.khoroo}-р хороо` : ' (бүх хороо)'}` : z.province}`; byZone++;
-      } else {
-        const h = (histBy.get(hk(o.province, o.district, o.khoroo)) ?? []).sort((a, b) => b.n - a.n);
-        if (h.length) { driverId = h[0]!.driverId; why = `түүх: сүүлийн 30 хоногт энд ${h[0]!.n} хүргэлт`; byHistory++; }
-      }
-      if (!driverId) continue;
-      load.set(driverId, (load.get(driverId) ?? 0) + 1);
-      const m = plan.get(driverId) ?? new Map<number, string>(); m.set(o.id, why); plan.set(driverId, m);
-    }
-    let assigned = 0;
-    for (const [driverId, m] of plan) {
-      const d = dm.get(driverId)!;
-      try { const r = await assignCore(actor, [...m.keys()], { id: d.id, name: d.name }, { auto: m }); assigned += r.assigned.length; }
-      catch (e) { console.error('[auto-assign]', d.name, (e as Error).message); }
-    }
-    return { assigned, left: orders.length - assigned, byZone, byHistory };
+    const { pick, dm } = await planFor(orders);
+    const byZone = [...pick.values()].filter((x) => x.zone).length;
+    const assigned = await applyPlan(actor, pick, dm);
+    return { assigned, left: orders.length - assigned, byZone, byHistory: pick.size - byZone };
+  } finally { running = false; }
+}
+
+/**
+ * #228 (эзэн): «🔁 Шинэ бүсээр дахин хуваарилах» — ӨНӨӨДӨР автоматаар оноогдсон (сүүлийн оноолт нь автомат — ахлах гараар солиогүй,
+ * жолооч өөрөө аваагүй), «Оноосон» төлөвтэй, падаан нь агуулахаас өгөгдөөгүй захиалгыг одоогийн бүсээр дахин онооно. Тохирох жолооч олдохгүй бол хэвээр.
+ */
+export async function reassignAuto(actor: UserActor) {
+  assertLead(actor);
+  if (running) throw conflict('Автомат хуваарилалт яг одоо ажиллаж байна — түр хүлээгээд дахин дарна уу', 'busy');
+  running = true;
+  try {
+    const since = ubDayStart(ubDay());
+    const logs = await db.$queryRaw<{ id: number }[]>`
+      SELECT x."entityId"::int AS id FROM (
+        SELECT DISTINCT ON (a."entityId") a."entityId", a.action FROM "AuditLog" a
+        WHERE a."entityType" = 'Order' AND a.action IN ('order.assigned', 'order.picked_up', 'order.auto_assigned')
+          AND a."entityId" IN (SELECT "entityId" FROM "AuditLog" WHERE action = 'order.auto_assigned' AND at >= ${since})
+        ORDER BY a."entityId", a.id DESC) x
+      WHERE x.action = 'order.auto_assigned'`;
+    const ids = logs.map((x) => x.id);
+    if (!ids.length) return { checked: 0, moved: 0 };
+    const orders = await db.order.findMany({ where: { id: { in: ids }, status: 'ASSIGNED' }, select: { id: true, province: true, district: true, khoroo: true, driverId: true, handoverId: true } });
+    const hs = await db.handover.findMany({ where: { id: { in: orders.map((o) => o.handoverId).filter((x): x is number => !!x) } }, select: { id: true, status: true } });
+    const given = new Set(hs.filter((h) => h.status === 'HANDED_OVER' || h.status === 'RECEIVED').map((h) => h.id));
+    const cand = orders.filter((o) => !o.handoverId || !given.has(o.handoverId));
+    if (!cand.length) return { checked: 0, moved: 0 };
+    const { pick, dm } = await planFor(cand, cand);
+    const cur = new Map(cand.map((o) => [o.id, o.driverId]));
+    for (const [id, x] of [...pick]) if (cur.get(id) === x.driverId) pick.delete(id);
+    const moved = await applyPlan(actor, pick, dm);
+    await writeAudit(actor, 'driver.auto_reassigned', 'AppSetting', KEY, { checked: cand.length, moved }, db, ['delivery']);
+    return { checked: cand.length, moved };
   } finally { running = false; }
 }

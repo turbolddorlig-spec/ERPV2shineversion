@@ -99,4 +99,28 @@ describe('#228 автомат хуваарилалт', () => {
     await expect(AA.startAutoAssign(lead)).rejects.toMatchObject({ status: 409, code: 'drivers_not_out' });
     expect((await AA.autoState())).toBeNull();
   });
+
+  it('«🔁 Шинэ бүсээр дахин хуваарилах»: өнөөдөр автоматаар оноогдсоныг шинэ бүсээр; гараар оноосон, өөрөө авсанд хүрэхгүй', async () => {
+    // бүс зоогоогүй — түүхээр Болд руу очно
+    const old = await order({ district: 'Чингэлтэй', khoroo: 8 });
+    await db.order.update({ where: { id: old.id }, data: { status: 'DELIVERED', driverId: bold.id, driverName: bold.name, deliveredAt: new Date(Date.now() - 86_400_000) } });
+    const a = await order({ district: 'Чингэлтэй', khoroo: 8 });
+    const b = await order({ district: 'Чингэлтэй', khoroo: 8 });
+    const m = await order({ district: 'Чингэлтэй', khoroo: 8 }); // ахлах гараар
+    await L.assignOrders(lead, { ids: [m.id], driverId: bold.id });
+    await AA.startAutoAssign(lead);
+    expect([await driverOf(a.id), await driverOf(b.id)]).toEqual([bold.id, bold.id]);
+    // ахлах b-г гараар Доржид шилжүүлсэн — дахин хуваарилахад хүрэхгүй
+    await L.assignOrders(lead, { ids: [b.id], driverId: dorj.id });
+    // одоо бүс зоосон: Чингэлтэй 8 → Батаа
+    await AA.setDriverZones(lead, { driverId: bataa.id, zones: [{ province: 'Улаанбаатар', district: 'Чингэлтэй', khoroo: 8 }] });
+    await expect(AA.reassignAuto(op)).rejects.toMatchObject({ status: 403 });
+    const r = await AA.reassignAuto(lead);
+    expect([r.checked, r.moved]).toEqual([1, 1]);
+    expect([await driverOf(a.id), await driverOf(b.id), await driverOf(m.id)]).toEqual([bataa.id, dorj.id, bold.id]);
+    const au = await db.auditLog.findFirstOrThrow({ where: { action: 'order.auto_assigned', entityId: String(a.id) }, orderBy: { id: 'desc' } });
+    expect(String((au.details as { auto: string }).auto)).toContain('бүс: Чингэлтэй 8-р хороо');
+    // дахин дарвал өөрчлөлтгүй
+    expect((await AA.reassignAuto(lead)).moved).toBe(0);
+  });
 });

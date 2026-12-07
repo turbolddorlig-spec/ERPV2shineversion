@@ -28,10 +28,12 @@ export function AutoAssignBar({ onDone }: { onDone?: () => void }) {
   const [busy, setBusy] = useState(false);
   const [ok, setOk] = useState<string | null>(null);
   if (!v?.canEdit) return null;
-  const act = async (action: 'start' | 'stop') => {
+  const act = async (action: 'start' | 'stop' | 'reassign') => {
+    if (action === 'reassign' && !confirm('Өнөөдөр автоматаар оноогдсон (падаан нь өгөгдөөгүй) захиалгыг одоогийн бүсээр дахин хуваарилах уу?\n\nАхлахын гараар оноосон, жолоочийн өөрөө авсан захиалгад хүрэхгүй.')) return;
     setBusy(true); setErr(null); setOk(null);
     try {
-      const r = await api<{ assigned?: number; left?: number; byZone?: number; byHistory?: number }>('/api/driver-lead/zones', { method: 'POST', json: { action } });
+      const r = await api<{ assigned?: number; left?: number; byZone?: number; byHistory?: number; checked?: number; moved?: number }>('/api/driver-lead/zones', { method: 'POST', json: { action } });
+      if (action === 'reassign') setOk(`🔁 Өнөөдөр автоматаар оноогдсон ${r.checked ?? 0} захиалгаас ${r.moved ?? 0} нь шинэ бүсээр өөр жолоочид шилжлээ.`);
       if (action === 'start') setOk(`🤖 ${r.assigned ?? 0} захиалга автоматаар оноогдлоо (бүсээр ${r.byZone ?? 0}, түүхээр ${r.byHistory ?? 0})${r.left ? ` · ${r.left} нь тохирох жолоочгүй — гараар` : ''}. 00:00 хүртэл шинээр орж ирснийг ч онооно.`);
       await load(); onDone?.();
     } catch (e) { setErr(msg(e)); } finally { setBusy(false); }
@@ -46,6 +48,7 @@ export function AutoAssignBar({ onDone }: { onDone?: () => void }) {
         {active
           ? <Button size="sm" loading={busy} onClick={() => void act('stop')}>Зогсоох</Button>
           : <Button size="sm" variant="primary" data-auto-start loading={busy} disabled={v.notOut.length > 0} onClick={() => void act('start')}>🤖 Автоматаар хуваарилах</Button>}
+        <Button size="sm" data-auto-reassign loading={busy} onClick={() => void act('reassign')}>🔁 Шинэ бүсээр дахин хуваарилах</Button>
       </div>
       {!active && v.notOut.length ? <p data-auto-notout className="text-[12.5px] font-semibold text-warn [overflow-wrap:anywhere]">⚠ Жолоочид бүрэн гарч дуусаагүй — падаанаа хүлээн аваагүй: {v.notOut.slice(0, 12).join(', ')}{v.notOut.length > 12 ? ` +${v.notOut.length - 12}` : ''}</p> : null}
       {ok ? <Notice tone="ok">{ok}</Notice> : null}
