@@ -354,4 +354,77 @@ describe('#229 Бараа татах самбар', () => {
     expect((await B.getBoard(sup1, sb)).columns.length).toBe(2);
     await expect(B.getBoard(sup2, sb)).rejects.toMatchObject({ status: 403 });
   });
+
+  it('#229d ERP бараа: код/нэрээр хайж ERP нэрээр карт; нөөц зөвхөн СА/бараа захиалгад; 5 хүртэл линк', async () => {
+    const comp = await boardId(sa, 'company');
+    const c1 = await ccol(comp, 'Хүслэн өнөөдөр татах', [pur, wh]);
+    const p = await P.createProduct(sa, { code: 'BRDX-77', name: 'Хар цүнх (ERP нэр)', price: 10000 });
+    await P.createProduct(sa, { code: 'ZZZ-1', name: 'Өөр бараа', price: 5000 });
+    // хайлт: кодоор, нэрээр; 1 үсгээр хайхгүй
+    expect((await B.boardProducts(pur, c1, 'brdx')).items.map((x) => x.name)).toEqual(['Хар цүнх (ERP нэр)']);
+    expect((await B.boardProducts(pur, c1, 'цүнх')).items.map((x) => x.code)).toEqual(['BRDX-77']);
+    expect((await B.boardProducts(pur, c1, 'B')).items).toEqual([]);
+    expect('stock' in (await B.boardProducts(pur, c1, 'BRDX')).items[0]!).toBe(true);
+    expect('stock' in (await B.boardProducts(wh, c1, 'BRDX')).items[0]!).toBe(false); // агуулах нөөц харахгүй
+    // ERP нэрээр карт
+    const k = (await B.addCard(pur, { columnId: c1, productId: p.id, qty: 300 })).id;
+    const g = await B.getBoard(pur, comp);
+    expect(g.columns[0]!.cards[0]).toMatchObject({ title: 'Хар цүнх (ERP нэр)', productId: p.id, code: 'BRDX-77' });
+    expect('stock' in g.columns[0]!.cards[0]!).toBe(true);
+    expect('stock' in (await B.getBoard(wh, comp)).columns[0]!.cards[0]!).toBe(false);
+    const det = await B.cardDetail(pur, k);
+    expect(det.card.product).toMatchObject({ id: p.id, code: 'BRDX-77', variants: [{ variantId: p.variants[0]!.id }] });
+    // нийлүүлэгчийн самбарт ERP бараа болохгүй, хайлт хоосон
+    const sb = await boardId(sup1, 'shop');
+    const sc = await col(sup1, sb, 'А');
+    await expect(B.addCard(sup1, { columnId: sc, productId: p.id })).rejects.toMatchObject({ status: 400 });
+    expect((await B.boardProducts(sup1, sc, 'BRDX')).items).toEqual([]);
+    await expect(B.boardProducts(sup2, sc, 'BRDX')).rejects.toMatchObject({ status: 403 });
+    // линк: 5 хүртэл, хоосныг хасна, эхнийх нь link
+    await B.updateCard(pur, k, { links: ['https://a.example/1', ' ', 'https://b.example/2'] });
+    const row = await db.boardCard.findUniqueOrThrow({ where: { id: k } });
+    expect([row.links, row.link]).toEqual([['https://a.example/1', 'https://b.example/2'], 'https://a.example/1']);
+    expect((await B.getBoard(pur, comp)).columns[0]!.cards[0]!.links).toEqual(['https://a.example/1', 'https://b.example/2']);
+    await expect(B.updateCard(pur, k, { links: ['1', '2', '3', '4', '5', '6'] })).rejects.toMatchObject({ status: 400 });
+    // хуучин карт (зөвхөн link) → links [link]
+    const old = await card(pur, c1, 'хуучин', { link: 'https://old.example' });
+    expect((await B.cardDetail(pur, old)).card.links).toEqual(['https://old.example']);
+    // хуулахад бараа, линк хамт
+    const cp = await B.copyCard(pur, { cardId: k, columnId: c1 });
+    expect(await db.boardCard.findUniqueOrThrow({ where: { id: cp.id } })).toMatchObject({ productId: p.id, links: ['https://a.example/1', 'https://b.example/2'] });
+  });
+
+  it('#229d «🚚 Захиалсан» багана: ороход «Бараа татах»-д захиалсан; урагш зөөхөд хэвээр; буцаахад цуцлагдана; үлдэгдэлд хүрэхгүй', async () => {
+    const comp = await boardId(sa, 'company');
+    const ready = await ccol(comp, 'Төлөхөд бэлэн', [pur]);
+    const paid = await ccol(comp, 'Төлбөр төлсөн', [pur]);
+    const came = await ccol(comp, 'Агуулахад ирсэн', [pur]);
+    await expect(B.setColumnMarksOrdered(pur, { columnId: paid, on: true })).rejects.toMatchObject({ status: 403 });
+    await B.setColumnMarksOrdered(sa, { columnId: paid, on: true });
+    expect((await B.getBoard(pur, comp)).columns.map((c) => c.marksOrdered)).toEqual([false, true, false]);
+    const sb = await boardId(sup1, 'shop');
+    await expect(B.setColumnMarksOrdered(sup1, { columnId: await col(sup1, sb, 'x'), on: true })).rejects.toMatchObject({ status: 400 });
+    const p = await P.createProduct(sa, { code: 'ORD-1', name: 'Захиалах бараа', price: 10000 });
+    const k = (await B.addCard(pur, { columnId: ready, productId: p.id, qty: 250 })).id;
+    const plain = await card(pur, ready, 'ERP-гүй карт');
+    await B.moveCard(pur, { cardId: plain, columnId: paid, index: 0 }); // ERP-гүй — тэмдэг үүсэхгүй
+    expect(await db.reorderOrder.count()).toBe(0);
+    await B.moveCard(pur, { cardId: k, columnId: paid, index: 0 });
+    const o = await db.reorderOrder.findFirstOrThrow({ where: { productId: p.id } });
+    expect([o.qty, o.scope, o.cancelledAt, o.byName]).toEqual([250, 'OWNER', null, pur.name]);
+    expect((await db.boardCard.findUniqueOrThrow({ where: { id: k } })).reorderId).toBe(o.id);
+    // урагш (Агуулахад ирсэн) — хэвээр
+    await B.moveCard(pur, { cardId: k, columnId: came, index: 0 });
+    expect((await db.reorderOrder.findUniqueOrThrow({ where: { id: o.id } })).cancelledAt).toBeNull();
+    // буцааж «Төлөхөд бэлэн» — цуцлагдана
+    await B.moveCard(pur, { cardId: k, columnId: ready, index: 0 });
+    expect((await db.reorderOrder.findUniqueOrThrow({ where: { id: o.id } })).cancelledAt).not.toBeNull();
+    expect((await db.boardCard.findUniqueOrThrow({ where: { id: k } })).reorderId).toBeNull();
+    // дахин оруулахад шинэ тэмдэг
+    await B.moveCard(pur, { cardId: k, columnId: paid, index: 0 });
+    expect(await db.reorderOrder.count({ where: { productId: p.id, cancelledAt: null } })).toBe(1);
+    // үлдэгдэлд хүрэхгүй
+    expect(await db.stockMove.count()).toBe(0);
+    expect(await db.auditLog.count({ where: { action: 'outflow.reorder' } })).toBe(2);
+  });
 });

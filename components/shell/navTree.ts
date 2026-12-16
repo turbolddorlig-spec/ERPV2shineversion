@@ -10,7 +10,7 @@ const TREE: TreeDef[] = [
   { key: 'goods-outflow' },
   { key: 'orders', children: ['bank-import', 'reports', 'issues'] },
   { key: 'products', children: ['product-history'] },
-  { key: 'warehouse', children: ['loans', 'handover', 'reorder', 'board'] },
+  { key: 'warehouse', children: ['loans', 'handover', 'board'] },
   { group: 'Хүргэлт', icon: 'truck', children: ['driver-lead', 'driver-control', 'driver'] },
   { group: 'Санхүү', icon: 'wallet', children: ['accounting', 'salary', 'penalties', 'supplier'] },
   { group: 'Систем', icon: 'sliders', children: ['users', 'settings', 'my-penalties'] },
@@ -23,7 +23,11 @@ export const SUB_LABEL: Record<string, string> = {
 };
 export interface NavNode { id: string; label: string; icon: string; href: string; item: NavItem | null; children: NavItem[]; badge: number }
 
-export function buildTree(nav: NavItem[]): NavNode[] {
+/** #229d (эзэн): «Бараа татах» самбарт нэгтгэгдсэн («🔴 Татах» багана) — цэснээс нууна, хуудас өөрөө хэвээр (/reorder) */
+const HIDDEN = new Set(['reorder']);
+
+export function buildTree(navAll: NavItem[]): NavNode[] {
+  const nav = navAll.filter((n) => !HIDDEN.has(n.key));
   const by = new Map(nav.map((n) => [n.key, n]));
   const used = new Set<string>();
   const out: NavNode[] = [];

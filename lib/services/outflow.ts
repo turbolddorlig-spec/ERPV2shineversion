@@ -1633,3 +1633,16 @@ export async function reorderBoard(actor: UserActor, p: { tab?: string; q?: stri
     }),
   };
 }
+
+/** #229d: самбарын карт дээрх товч нөөц (бараа тус бүр) — кэшлэгдсэн тооцоог уншина, үлдэгдэлд хүрэхгүй */
+export interface StockBrief { available: number; pace: number; days: number | null; level: ReorderLevel; order: { qty: number; expectedDay: string } | null; suggestQty: number }
+export async function stockBrief(productIds: number[]): Promise<Map<number, StockBrief>> {
+  const out = new Map<number, StockBrief>();
+  if (!productIds.length) return out;
+  const m = await computeReorder();
+  for (const id of productIds) {
+    const x = m.get(id);
+    if (x) out.set(id, { available: x.available, pace: x.pace, days: x.days, level: x.level, order: x.order ? { qty: x.order.qty, expectedDay: x.order.expectedDay } : null, suggestQty: x.suggestQty });
+  }
+  return out;
+}

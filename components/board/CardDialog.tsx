@@ -8,7 +8,8 @@ import { Lightbox } from '@/components/ui/Lightbox';
 import { api, ApiError } from '@/components/ui/api';
 import { ItemPicker, type PickLine } from '@/components/stock/ItemPicker';
 import { ubDateTime } from '@/lib/format';
-import { imagesFrom, isHttp, ubDay, uploadImage, type Rights } from './types';
+import { imagesFrom, isHttp, ubDay, uploadImage, type Rights, type StockBrief } from './types';
+import { StockBadge } from './StockBadge';
 
 const msg = (e: unknown) => (e instanceof ApiError ? e.message : e instanceof Error ? e.message : 'Алдаа гарлаа');
 
@@ -18,19 +19,23 @@ interface Detail {
     createdAt: string; createdByName: string; archivedAt: string | null; version: number;
     receipt: { id: number; qty: number | null; at: string | null; by: string | null } | null;
     price?: string; cargo?: string;
+    links: string[];
+    product: { id: number; code: string; name: string; thumb: string | null; variants: { variantId: number; code: string; label: string }[] } | null;
+    stock?: StockBrief | null; reorderId?: number | null;
   };
   rights: Rights;
   images: { id: number; sm: string; md: string; lg: string; w: number; h: number }[];
   comments: { id: number; userName: string; text: string; createdAt: string }[];
   history: { id: number; action: string; actorName: string; at: string; details: Record<string, unknown> | null }[];
 }
-type Form = { title: string; qty: string; link: string; note: string; price: string; cargo: string; isNew: boolean };
-const formOf = (c: Detail['card']): Form => ({ title: c.title, qty: c.qty === null ? '' : String(c.qty), link: c.link, note: c.note, price: c.price ?? '', cargo: c.cargo ?? '', isNew: c.isNew });
+type Form = { title: string; qty: string; links: string[]; note: string; price: string; cargo: string; isNew: boolean };
+const MAX_LINKS = 5;
+const formOf = (c: Detail['card']): Form => ({ title: c.title, qty: c.qty === null ? '' : String(c.qty), links: c.links.length ? c.links : [''], note: c.note, price: c.price ?? '', cargo: c.cargo ?? '', isNew: c.isNew });
 
 const ACTION: Record<string, string> = {
   'board.card_added': 'Карт нэмсэн', 'board.card_updated': 'Зассан', 'board.card_moved': 'Зөөсөн', 'board.card_archived': 'Архивласан',
   'board.card_restored': 'Сэргээсэн', 'board.image_added': 'Зураг нэмсэн', 'board.image_removed': 'Зураг хассан', 'board.image_cover': 'Нүүр зураг сольсон',
-  'board.card_receipt': 'Агуулахын орлого үүсгэсэн',
+  'board.card_receipt': 'Агуулахын орлого үүсгэсэн', 'board.card_copied': 'Хуулж үүсгэсэн',
 };
 function histText(h: Detail['history'][number]) {
   const d = h.details ?? {};
@@ -78,7 +83,7 @@ export function CardDialog({ cardId, columns, onClose, onChanged }: { cardId: nu
 
   const dirty = !!(d && f) && JSON.stringify(formOf(d.card)) !== JSON.stringify(f);
   const save = () => f && run('save', async () => {
-    await api(`/api/board/cards/${cardId}`, { method: 'PATCH', json: { title: f.title, qty: f.qty, link: f.link, note: f.note, isNew: f.isNew, ...(d?.rights.price ? { price: f.price, cargo: f.cargo } : {}) } });
+    await api(`/api/board/cards/${cardId}`, { method: 'PATCH', json: { title: f.title, qty: f.qty, links: f.links.map((l) => l.trim()).filter(Boolean), note: f.note, isNew: f.isNew, ...(d?.rights.price ? { price: f.price, cargo: f.cargo } : {}) } });
     const r = await api<Detail>(`/api/board/cards/${cardId}`); setF(formOf(r.card));
   }, 'Хадгаллаа');
 
@@ -121,6 +126,17 @@ export function CardDialog({ cardId, columns, onClose, onChanged }: { cardId: nu
                   </label>
                 ) : null}
               </section>
+              {c.product ? (
+                <section className="flex items-start gap-2.5 rounded-xl border border-line bg-surface2 p-2.5" data-card-product>
+                  {/* eslint-disable-next-line @next/next/no-img-element */}
+                  {c.product.thumb ? <img src={c.product.thumb} alt="" className="h-12 w-12 shrink-0 rounded-lg object-cover" /> : null}
+                  <div className="flex min-w-0 flex-1 flex-col gap-1">
+                    <span className="text-[13.5px] font-bold [overflow-wrap:anywhere]">{c.product.name}</span>
+                    <span className="text-[12px] text-muted [overflow-wrap:anywhere]">🏷 {c.product.code} · ERP-ийн бараа</span>
+                    {c.stock ? <span><StockBadge s={c.stock} big /></span> : null}
+                  </div>
+                </section>
+              ) : null}
               {/* Талбарууд */}
               <section className="grid gap-2.5 sm:grid-cols-2" data-card-fields>
                 <label className="flex flex-col gap-1 sm:col-span-2 text-[12.5px] font-semibold text-muted">Нэр / тайлбар
@@ -146,14 +162,21 @@ export function CardDialog({ cardId, columns, onClose, onChanged }: { cardId: nu
                     </label>
                   </>
                 ) : null}
-                <label className="flex flex-col gap-1 sm:col-span-2 text-[12.5px] font-semibold text-muted">🔗 Линк
-                  <div className="flex gap-2">
-                    <input value={f.link} disabled={!edit} maxLength={1000} onChange={(e) => setF({ ...f, link: e.target.value })} placeholder="https://…" data-card-link
-                      className="h-10 min-w-0 flex-1 rounded-[10px] border border-line bg-surface px-3 text-[14px] font-normal text-ink disabled:bg-surface2" />
-                    {isHttp(c.link) ? <a href={c.link} target="_blank" rel="noopener noreferrer" className="grid h-10 shrink-0 place-items-center rounded-[10px] border border-line px-3 text-[13px] font-bold text-ink hover:bg-surface2">Нээх ↗</a> : null}
-                    {c.link ? <button type="button" className="h-10 shrink-0 rounded-[10px] border border-line px-3 text-[13px] font-bold hover:bg-surface2" onClick={() => { void navigator.clipboard?.writeText(c.link); setOk('Линк хууллаа'); }}>Хуулах</button> : null}
-                  </div>
-                </label>
+                <div className="flex flex-col gap-1.5 sm:col-span-2 text-[12.5px] font-semibold text-muted" data-card-links>🔗 Линк
+                  {f.links.map((l, i) => {
+                    const saved = c.links[i] ?? '';
+                    return (
+                      <div key={i} className="flex flex-wrap gap-2 sm:flex-nowrap">
+                        <input value={l} disabled={!edit} maxLength={1000} onChange={(e) => setF({ ...f, links: f.links.map((x, j) => (j === i ? e.target.value : x)) })} placeholder="https://…" aria-label={`Линк ${i + 1}`} data-card-link
+                          className="h-10 min-w-0 flex-1 basis-full rounded-[10px] border border-line bg-surface px-3 text-[14px] font-normal text-ink disabled:bg-surface2 sm:basis-auto" />
+                        {isHttp(saved) ? <a href={saved} target="_blank" rel="noopener noreferrer" className="grid h-10 shrink-0 place-items-center rounded-[10px] border border-line px-3 text-[13px] font-bold text-ink hover:bg-surface2">Нээх ↗</a> : null}
+                        {saved ? <button type="button" className="h-10 shrink-0 rounded-[10px] border border-line px-3 text-[13px] font-bold text-ink hover:bg-surface2" onClick={() => { void navigator.clipboard?.writeText(saved); setOk('Линк хууллаа'); }}>Хуулах</button> : null}
+                        {edit && f.links.length > 1 ? <button type="button" aria-label={`Линк ${i + 1} хасах`} className="h-10 w-10 shrink-0 rounded-[10px] text-bad-ink hover:bg-bad-soft" onClick={() => setF({ ...f, links: f.links.filter((_, j) => j !== i) })}>✕</button> : null}
+                      </div>
+                    );
+                  })}
+                  {edit && f.links.length < MAX_LINKS ? <button type="button" data-card-link-add onClick={() => setF({ ...f, links: [...f.links, ''] })} className="h-9 self-start rounded-[10px] border border-dashed border-line px-3 text-[13px] font-bold text-ink hover:bg-surface2">＋ Линк нэмэх</button> : null}
+                </div>
                 <label className="flex flex-col gap-1 sm:col-span-2 text-[12.5px] font-semibold text-muted">📝 Тэмдэглэл
                   <textarea value={f.note} disabled={!edit} onChange={(e) => setF({ ...f, note: e.target.value })} rows={3} maxLength={5000} data-card-note
                     className="resize-y rounded-[10px] border border-line bg-surface px-3 py-2 text-[14px] font-normal text-ink disabled:bg-surface2" />
@@ -164,7 +187,7 @@ export function CardDialog({ cardId, columns, onClose, onChanged }: { cardId: nu
               {c.receipt ? (
                 <Notice tone="ok">✅ Агуулахын орлого №{c.receipt.id} · {c.receipt.qty ?? ''} ширхэг · {c.receipt.by} · {ubDateTime(c.receipt.at)}</Notice>
               ) : d.rights.receipt ? (
-                receipt ? <ReceiptForm cardId={c.id} onDone={(t) => { setReceipt(false); void load(); onChanged(); setOk(t); }} onCancel={() => setReceipt(false)} />
+                receipt ? <ReceiptForm cardId={c.id} product={c.product} qty={c.qty} onDone={(t) => { setReceipt(false); void load(); onChanged(); setOk(t); }} onCancel={() => setReceipt(false)} />
                   : <div><Button onClick={() => setReceipt(true)} data-card-receipt>📥 Агуулахын орлого</Button></div>
               ) : null}
             </div>
@@ -216,10 +239,13 @@ export function CardDialog({ cardId, columns, onClose, onChanged }: { cardId: nu
 }
 
 /** «📥 Агуулахын орлого» — ERP-ийн бараа сонгож, тоог дуртайгаар (жишээ: 600 ширхэг ирсэн, 2-оор зарагддаг → 300) */
-function ReceiptForm({ cardId, onDone, onCancel }: { cardId: number; onDone: (t: string) => void; onCancel: () => void }) {
+function ReceiptForm({ cardId, product, qty, onDone, onCancel }: { cardId: number; product: Detail['card']['product']; qty: number | null; onDone: (t: string) => void; onCancel: () => void }) {
   const [whs, setWhs] = useState<{ id: number; name: string; isPrimary: boolean }[]>([]);
   const [wh, setWh] = useState('');
-  const [lines, setLines] = useState<PickLine[]>([]);
+  // #229d: ERP бараатай карт — тэр барааны өнгө/хэмжээнүүд сонгогдсон байна (нэг өнгөтэй бол картын тоогоор), тоог л оруулна
+  const [lines, setLines] = useState<PickLine[]>(() => (product ? product.variants.map((v) => ({
+    variantId: v.variantId, qty: product.variants.length === 1 ? Math.max(0, qty ?? 0) : 0, code: v.code, name: product.name, label: v.label, thumb: product.thumb,
+  })) : []));
   const [note, setNote] = useState('');
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
@@ -230,7 +256,7 @@ function ReceiptForm({ cardId, onDone, onCancel }: { cardId: number; onDone: (t:
   const submit = async () => {
     setBusy(true); setErr(null);
     try {
-      const r = await api<{ receiptId: number; qty: number }>(`/api/board/cards/${cardId}`, { method: 'POST', json: { action: 'receipt', warehouseId: Number(wh), lines: lines.map((l) => ({ variantId: l.variantId, qty: l.qty })), note } });
+      const r = await api<{ receiptId: number; qty: number }>(`/api/board/cards/${cardId}`, { method: 'POST', json: { action: 'receipt', warehouseId: Number(wh), lines: lines.filter((l) => l.qty > 0).map((l) => ({ variantId: l.variantId, qty: l.qty })), note } });
       onDone(`✅ Агуулахын орлого №${r.receiptId} — ${r.qty} ширхэг үлдэгдэлд нэмэгдлээ`);
     } catch (e) { setErr(msg(e)); } finally { setBusy(false); }
   };
@@ -245,7 +271,7 @@ function ReceiptForm({ cardId, onDone, onCancel }: { cardId: number; onDone: (t:
       <ItemPicker lines={lines} onChange={setLines} stockWarehouseId={wh ? Number(wh) : null} />
       <input value={note} onChange={(e) => setNote(e.target.value)} maxLength={300} placeholder="Тайлбар (заавал биш)" aria-label="Тайлбар" className="h-10 rounded-[10px] border border-line bg-surface px-3 text-[13.5px]" />
       <div className="flex flex-wrap items-center gap-2">
-        <Button variant="primary" disabled={!lines.length || !wh} loading={busy} onClick={() => { if (confirm(`Нийт ${total} ширхэгийг агуулахад орлогодох уу?`)) void submit(); }} data-receipt-save>Орлого үүсгэх ({total})</Button>
+        <Button variant="primary" disabled={!total || !wh} loading={busy} onClick={() => { if (confirm(`Нийт ${total} ширхэгийг агуулахад орлогодох уу?`)) void submit(); }} data-receipt-save>Орлого үүсгэх ({total})</Button>
         <Button variant="ghost" onClick={onCancel}>Болих</Button>
       </div>
     </section>

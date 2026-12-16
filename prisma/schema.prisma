@@ -167,8 +167,9 @@ model Product {
   /// Зарах үнэд хүргэлтийн төлбөр багтсан эсэх (#43). Үгүй бол захиалгад хүргэлтийн төлбөр нэмэгдэнэ
   deliveryIncluded Boolean @default(true)
 
-  variants ProductVariant[]
-  images   ProductImage[]
+  variants   ProductVariant[]
+  images     ProductImage[]
+  boardCards BoardCard[]
 
   @@index([status])
   @@index([shelfCode])
@@ -337,14 +338,14 @@ enum IssueReason {
 }
 
 model StockIssue {
-  id            Int         @id @default(autoincrement())
-  warehouseId   Int
-  reason        IssueReason
-  note          String
-  idemKey       String      @unique
-  createdById   String      @db.Uuid
-  createdByName String
-  createdAt     DateTime    @default(now())
+  id             Int         @id @default(autoincrement())
+  warehouseId    Int
+  reason         IssueReason
+  note           String
+  idemKey        String      @unique
+  createdById    String      @db.Uuid
+  createdByName  String
+  createdAt      DateTime    @default(now())
   /// Аудит #143: админ хянасан (зарлага шууд гарна, дараа нь хянана)
   reviewedAt     DateTime?
   reviewedByName String?
@@ -478,16 +479,16 @@ model StaffLoan {
 }
 
 model StaffLoanLine {
-  id          Int       @id @default(autoincrement())
-  loanId      Int
-  loan        StaffLoan @relation(fields: [loanId], references: [id])
-  variantId   Int
-  qty         Int
-  returnedQty Int       @default(0)
-  chargedQty  Int       @default(0)
+  id           Int       @id @default(autoincrement())
+  loanId       Int
+  loan         StaffLoan @relation(fields: [loanId], references: [id])
+  variantId    Int
+  qty          Int
+  returnedQty  Int       @default(0)
+  chargedQty   Int       @default(0)
   /// Олгох үеийн зарах үнэ ба нэгжийн суутгал (үнэ − хямдрал), Супер админ / Нягтлан засна
-  unitPrice   Int?
-  deduction   Int?
+  unitPrice    Int?
+  deduction    Int?
   /// Аудит #149: хүсэлт гаргах үеийн үнэ — олгох хүртэл үнийг түр бууруулж суутгалыг багасгахаас сэргийлнэ (их нь)
   requestPrice Int?
 
@@ -602,28 +603,28 @@ enum DriverDocKind {
 }
 
 model DriverDoc {
-  id         Int              @id @default(autoincrement())
-  kind       DriverDocKind
-  driverId   String           @db.Uuid
-  driverName String
-  byId       String           @db.Uuid
-  byName     String
-  note       String?
+  id            Int              @id @default(autoincrement())
+  kind          DriverDocKind
+  driverId      String           @db.Uuid
+  driverName    String
+  byId          String           @db.Uuid
+  byName        String
+  note          String?
   /// Нэмэлт бараа зарсан: төлбөр, нийт (системийн үнээр)
-  payment    DeliveryPayment?
-  total      Int              @default(0)
-  idemKey    String           @unique
-  createdAt  DateTime         @default(now())
+  payment       DeliveryPayment?
+  total         Int              @default(0)
+  idemKey       String           @unique
+  createdAt     DateTime         @default(now())
   /// Нэмэлт бараа (EXTRA_TAKE, #80): REQUESTED (хүсэлт, падаанд хүлээгдэж) → GIVEN (падаанаар жолооч хүлээн авсан) | CANCELLED; бусад баримт DONE
-  status     String           @default("DONE")
+  status        String           @default("DONE")
   /// Нэмэлт барааны хүсэлт аль өдрийн падаанд орох вэ
-  date       DateTime?        @db.Date
-  handoverId Int?
+  date          DateTime?        @db.Date
+  handoverId    Int?
   /// #175 Нэмэлт бараа зарсан (EXTRA_SALE): хүргэлтийн хөлс (ширхэг × тэр өдрийн хөлс) — нягтлан «Нэмэлтийн мөнгө авсан» дарахад
-  fee        Int?
+  fee           Int?
   settledAt     DateTime?
   settledByName String?
-  lines      DriverDocLine[]
+  lines         DriverDocLine[]
 
   @@index([driverId, createdAt])
   @@index([kind, createdAt])
@@ -647,92 +648,92 @@ model DriverDocLine {
 }
 
 model Order {
-  id                  Int              @id @default(autoincrement())
+  id                       Int              @id @default(autoincrement())
   /// 8 оронтой хүний унших дугаар — хэзээ ч солигдохгүй (#43)
-  number              String           @unique
-  status              OrderStatus
-  phone               String
-  extraPhone          String?
-  province            String
-  district            String?
+  number                   String           @unique
+  status                   OrderStatus
+  phone                    String
+  extraPhone               String?
+  province                 String
+  district                 String?
   /// Хороо (дугаар); null = «Хороо тодорхойгүй» (#43)
-  khoroo              Int?
-  addressDetail       String
-  note                String?
-  pageId              Int
-  operatorId          String           @db.Uuid
-  operatorName        String
+  khoroo                   Int?
+  addressDetail            String
+  note                     String?
+  pageId                   Int
+  operatorId               String           @db.Uuid
+  operatorName             String
   /// Хүргэх өдөр (#44): анхдагч маргааш
-  deliveryDate        DateTime         @db.Date
-  prepaid             Boolean          @default(false)
+  deliveryDate             DateTime         @db.Date
+  prepaid                  Boolean          @default(false)
   /// Төлсөн дүн (#124): «Мөнгө орсон» үед — гараар бол тэр үеийн нийт дүн, банкаар бол гүйлгээний нийлбэр. Дүн өсвөл «Төлбөр хүлээж буй», буурвал илүү төлөлт
-  paidAmount          Int              @default(0)
+  paidAmount               Int              @default(0)
   /// Баталгаажсан мөч: УБ «Шинэ» үүсэхэд эсвэл «Мөнгө орсон»-д. Тайлан, цагийн мэдээ, Meta үүгээр
-  confirmedAt         DateTime?
+  confirmedAt              DateTime?
   /// Төлбөр хүлээж буй захиалгын хугацаа (дуусахад автомат цуцлагдана)
-  paymentDeadline     DateTime?
+  paymentDeadline          DateTime?
   /// Барааны нийт (жагсаалтын үнээр), хөнгөлөлт, хүргэлт, төлөх дүн — сервер тооцно
-  subtotal            Int
-  discount            Int              @default(0)
-  deliveryFee         Int              @default(0)
-  total               Int
+  subtotal                 Int
+  discount                 Int              @default(0)
+  deliveryFee              Int              @default(0)
+  total                    Int
   /// Хүргэлтийн төлбөрийг оператор өөрчилсөн (Супер админ шалгана)
-  deliveryFeeEdited   Boolean          @default(false)
+  deliveryFeeEdited        Boolean          @default(false)
   /// Хар жагсаалттай утсаар авахдаа бичсэн шалтгаан
-  blacklistNote       String?
+  blacklistNote            String?
   /// Жолооч «Маргааш» дарсан тоо (Модуль 5)
-  postponeCount       Int              @default(0)
+  postponeCount            Int              @default(0)
   /// Падаанд орсон (Модуль 4) — захиалга засахгүй (хуучин шиг)
-  handoverId          Int?
+  handoverId               Int?
   /// Хуваарилсан жолооч (Модуль 4, ахлах жолооч). Хүргэх өдөр = deliveryDate
-  driverId            String?          @db.Uuid
-  driverName          String?
-  assignedAt          DateTime?
+  driverId                 String?          @db.Uuid
+  driverName               String?
+  assignedAt               DateTime?
   /// Агуулах «Барааг бүрэн өгсөн» дарсан мөч (бараа жолоочид шилжсэн)
-  outForDeliveryAt    DateTime?
-  cancelReason        CancelReason?
-  cancelNote          String?
-  cancelledAt         DateTime?
-  cancelledByName     String?
-  deliveredAt         DateTime?
+  outForDeliveryAt         DateTime?
+  cancelReason             CancelReason?
+  cancelNote               String?
+  cancelledAt              DateTime?
+  cancelledByName          String?
+  deliveredAt              DateTime?
   /// Модуль 5: «Хүргэсэн» — төлбөр, тайлбар, жолоочийн авсан дүн, хэсэгчилсэн хүргэлтийн өмнөх дүн
-  deliveryPayment     DeliveryPayment?
-  deliveryNote        String?
-  collectAmount       Int?
-  originalTotal       Int?
-  deliveredByName     String?
+  deliveryPayment          DeliveryPayment?
+  deliveryNote             String?
+  collectAmount            Int?
+  originalTotal            Int?
+  deliveredByName          String?
   /// Модуль 5: «Маргааш» дарсан жолооч, мөч (захиалга «Шинэ» болж жолоочгүй болно; бараа тэр жолоочид)
-  postponedAt         DateTime?
-  postponedByDriverId String?          @db.Uuid
-  postponedByName     String?
+  postponedAt              DateTime?
+  postponedByDriverId      String?          @db.Uuid
+  postponedByName          String?
   /// Жолоочийн өөрийн дарааллын дугаар («#», хуучин шиг)
-  routeNo             Int?
+  routeNo                  Int?
   /// Модуль 5: «Опп-руу явуулах»
-  issueType           IssueType?
-  issueNote           String?
-  issueAt             DateTime?
-  issueStatus         IssueStatus?
-  issueFault          IssueFault?
-  issueResolvedAt     DateTime?
+  issueType                IssueType?
+  issueNote                String?
+  issueAt                  DateTime?
+  issueStatus              IssueStatus?
+  issueFault               IssueFault?
+  issueResolvedAt          DateTime?
   /// Аудит #155: жолооч / асуудлаар цуцлагдсан урьдчилсан төлбөртэй захиалгыг Супер админ «Шийдсэн» гэж тэмдэглэсэн
   paidCancelReviewedAt     DateTime?
   paidCancelReviewedByName String?
   /// Аудит #160: түгжсэн өдрийн хүргэсэн захиалгыг үйлчлүүлэгч хожуу буцаасан (нягтлан, захиалгаас 14 хоног хүртэл) — тэр өдрийн тооцоонд «хүргэсэн» хэвээр
-  lateCancelledAt   DateTime?
-  lateCancelByName  String?
-  lateCancelNote    String?
+  lateCancelledAt          DateTime?
+  lateCancelByName         String?
+  lateCancelNote           String?
   /// #212 (эзэн): тооцоо түгжсэн өдрийн цуцлагдсан захиалгыг нягтлан хожуу «Хүргэсэн» болгосон — тэр өдрийн тооцоонд «цуцлагдсан» хэвээр; операторын цоожилсон цалин бол дараагийн цалинд нэмэгдэнэ
-  lateDeliveredAt     DateTime?
-  lateDeliverByName   String?
-  lateDeliverNote     String?
-  issueResolvedByName String?
-  issueResolveNote    String?
+  lateDeliveredAt          DateTime?
+  lateDeliverByName        String?
+  lateDeliverNote          String?
+  issueResolvedByName      String?
+  issueResolveNote         String?
   /// Давхар дарах / сүлжээ тасрахаас хамгаалах (#47)
-  idemKey             String           @unique
-  version             Int              @default(1)
-  createdAt           DateTime         @default(now())
-  updatedAt           DateTime         @updatedAt
-  lines               OrderLine[]
+  idemKey                  String           @unique
+  version                  Int              @default(1)
+  createdAt                DateTime         @default(now())
+  updatedAt                DateTime         @updatedAt
+  lines                    OrderLine[]
 
   @@index([status, deliveryDate])
   @@index([driverId, deliveryDate])
@@ -999,13 +1000,13 @@ model DriverApproval {
 }
 
 model DriverSetting {
-  userId    String   @id @db.Uuid
+  userId     String   @id @db.Uuid
   /// Итгэлтэй жолооч — нягтлан тэмдэглэхгүй ч өдөр бүр OKEY
-  trusted   Boolean  @default(false)
+  trusted    Boolean  @default(false)
   /// #228 (эзэн): «Бүс идэвхтэй» — амралттай / өвчтэй бол унтраана (автомат хуваарилалтад оноогдохгүй)
-  zoneActive Boolean @default(true)
-  updatedAt DateTime @updatedAt
-  updatedBy String?
+  zoneActive Boolean  @default(true)
+  updatedAt  DateTime @updatedAt
+  updatedBy  String?
 }
 
 /// Модуль 5 (#79): жолоочийн ХУВИЙН «Өрийн дэвтэр» (хуучин ERP шиг) — «Хүргэсэн» дээр «Төлөөгүй» дарахад үүснэ,
@@ -1151,27 +1152,27 @@ model DriverPayment {
 
 /// Банкны гүйлгээ (Хаан банк — CSV, Gmail). status: UNMATCHED | MATCHED | PARTIAL_PAYMENT | EXCESS_AMOUNT | DUPLICATE
 model BankTransaction {
-  id             Int       @id @default(autoincrement())
-  txDate         DateTime
-  description    String
-  amount         Int
-  phone          String?
-  orderId        Int?
-  status         String    @default("UNMATCHED")
-  isDuplicate    Boolean   @default(false)
-  refunded       Boolean   @default(false)
+  id                   Int       @id @default(autoincrement())
+  txDate               DateTime
+  description          String
+  amount               Int
+  phone                String?
+  orderId              Int?
+  status               String    @default("UNMATCHED")
+  isDuplicate          Boolean   @default(false)
+  refunded             Boolean   @default(false)
   /// Илүү төлөлтийг үйлчлүүлэгчид буцаасан дүн (#129) — төлсөн дүнгээс хасагдана; буцаахгүй (эцсийн)
-  excessRefunded Int       @default(0)
-  excessRefundedAt DateTime?
+  excessRefunded       Int       @default(0)
+  excessRefundedAt     DateTime?
   excessRefundedByName String?
-  source         String    @default("CSV")
-  emailMessageId String?   @unique
+  source               String    @default("CSV")
+  emailMessageId       String?   @unique
   /// #181: «khan:<дансны сүүлийн 4>:<дүн>:<үлдэгдэл>» — Gmail ба утаснаас ирсэн ижил гүйлгээг нэг л удаа
-  fingerprint    String?   @unique
-  importedAt     DateTime  @default(now())
-  importedByName String
-  matchedAt      DateTime?
-  matchedByName  String?
+  fingerprint          String?   @unique
+  importedAt           DateTime  @default(now())
+  importedByName       String
+  matchedAt            DateTime?
+  matchedByName        String?
 
   @@index([txDate])
   @@index([phone])
@@ -1707,14 +1708,16 @@ model Board {
 }
 
 model BoardColumn {
-  id         Int       @id @default(autoincrement())
-  boardId    Int
-  name       String
-  position   Float
-  archivedAt DateTime?
-  createdAt  DateTime  @default(now())
+  id           Int       @id @default(autoincrement())
+  boardId      Int
+  name         String
+  position     Float
+  archivedAt   DateTime?
+  createdAt    DateTime  @default(now())
   /// #229c: энэ баганад зөөхөд картын огноо тухайн өдрөөр шинэчлэгдэнэ (жишээ «Төлбөр төлсөн»)
-  resetsDate Boolean   @default(false)
+  resetsDate   Boolean   @default(false)
+  /// #229d: энэ баганад зөөхөд ERP бараатай карт «Бараа татах»-д «🚚 Захиалсан» болно; гаргахад цуцлагдана
+  marksOrdered Boolean   @default(false)
 
   board   Board               @relation(fields: [boardId], references: [id], onDelete: Restrict)
   cards   BoardCard[]
@@ -1754,6 +1757,12 @@ model BoardCard {
   createdAt      DateTime  @default(now())
   /// #229c: картын огноо (null = createdAt). «Огноо шинэчлэх» баганад орход тухайн өдрөөр
   datedAt        DateTime?
+  /// #229d: ERP-ийн бараа (код/нэрээр хайж үүсгэсэн) — нөөц карт дээр, орлогод бараа сонгогдсон
+  productId      Int?
+  /// #229d: «Захиалсан» баганад орж үүссэн «Бараа татах»-ын тэмдэг (гаргахад цуцлана)
+  reorderId      Int?
+  /// #229d: 5 хүртэл линк (link = эхнийх нь, хуучин картад links хоосон бол link)
+  links          String[]  @default([])
   updatedAt      DateTime  @default(now()) @updatedAt
   archivedAt     DateTime?
   archivedByName String?
@@ -1767,9 +1776,11 @@ model BoardCard {
   board    Board              @relation(fields: [boardId], references: [id], onDelete: Restrict)
   column   BoardColumn        @relation(fields: [columnId], references: [id], onDelete: Restrict)
   images   BoardCardImage[]
+  product  Product?           @relation(fields: [productId], references: [id], onDelete: Restrict)
   comments BoardCardComment[]
 
   @@index([columnId, archivedAt, position])
+  @@index([productId])
   @@index([boardId, archivedAt, createdAt])
 }
 

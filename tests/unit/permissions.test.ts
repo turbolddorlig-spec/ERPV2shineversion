@@ -65,6 +65,7 @@ describe('эрхийн хүснэгт', () => {
     for (const r of ALL_ROLES) expect(homeFor([r])).toMatch(/^\//);
     expect(homeFor(['DRIVER'])).toBe('/driver');
     expect(homeFor(['SUPPLIER'])).toBe('/supplier');
+    expect(homeFor(['PURCHASER'])).toBe('/board'); // #229d: «Бараа татах» самбарт нэгтгэгдсэн
   });
 });
 

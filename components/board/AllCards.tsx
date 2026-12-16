@@ -50,7 +50,7 @@ export function AllCards() {
                 {c.cards.map((k) => (
                   <div key={k.id} className="flex min-w-0 flex-col gap-1" data-board-all-card={k.id}>
                     <button type="button" className="text-left" onClick={() => setOpen(k.id)}><CardFace card={k} price={false} /></button>
-                    {k.link ? <LinkButtons link={k.link} /> : null}
+                    {(k.links?.length ? k.links : k.link ? [k.link] : []).map((l, i, all) => <LinkButtons key={i} link={l} n={all.length > 1 ? i + 1 : null} />)}
                   </div>
                 ))}
                 {c.cards.length < c.total ? <button type="button" onClick={() => void more(c)} className="py-2 text-[12.5px] font-semibold text-muted">… дахиад {c.total - c.cards.length}</button> : null}
@@ -65,12 +65,12 @@ export function AllCards() {
   );
 }
 
-function LinkButtons({ link }: { link: string }) {
+function LinkButtons({ link, n }: { link: string; n: number | null }) {
   const [copied, setCopied] = useState(false);
   return (
     <div className="flex gap-1">
-      {isHttp(link) ? <a href={link} target="_blank" rel="noopener noreferrer" className="grid h-7 min-w-0 flex-1 place-items-center rounded-lg border border-line bg-surface text-[11.5px] font-bold hover:bg-surface2">🔗 Нээх</a> : null}
-      <button type="button" className="h-7 min-w-0 flex-1 rounded-lg border border-line bg-surface text-[11.5px] font-bold hover:bg-surface2" onClick={() => { void navigator.clipboard?.writeText(link); setCopied(true); }}>{copied ? '✓ Хууллаа' : '📋 Линк'}</button>
+      {isHttp(link) ? <a href={link} target="_blank" rel="noopener noreferrer" className="grid h-7 min-w-0 flex-1 place-items-center rounded-lg border border-line bg-surface text-[11.5px] font-bold hover:bg-surface2">🔗{n ? ` ${n}` : ''} Нээх</a> : null}
+      <button type="button" className="h-7 min-w-0 flex-1 rounded-lg border border-line bg-surface text-[11.5px] font-bold hover:bg-surface2" onClick={() => { void navigator.clipboard?.writeText(link); setCopied(true); }}>{copied ? '✓ Хууллаа' : `📋 Линк${n ? ` ${n}` : ''}`}</button>
     </div>
   );
 }

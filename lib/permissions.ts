@@ -92,7 +92,8 @@ export function visiblePages(roles: Role[]): PageDef[] {
 /** Нэвтэрсний дараа хаашаа орох вэ */
 export function homeFor(roles: Role[]): string {
   const order: PageKey[] = ['dashboard', 'orders', 'driver', 'handover', 'reorder', 'warehouse', 'accounting', 'driver-lead', 'products', 'goods-outflow', 'penalties', 'supplier', 'users'];
-  for (const k of order) if (canView(roles, k)) return pageByKey(k)!.href;
+  // #229d: «Бараа татах» самбарт нэгтгэгдсэн → самбар руу
+  for (const k of order) if (canView(roles, k)) return k === 'reorder' ? '/board' : pageByKey(k)!.href;
   return '/me';
 }
 

@@ -2,7 +2,7 @@
 import clsx from 'clsx';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  DndContext, DragOverlay, KeyboardSensor, PointerSensor, TouchSensor, closestCenter, closestCorners, useSensor, useSensors,
+  DndContext, DragOverlay, KeyboardSensor, PointerSensor, TouchSensor, closestCenter, closestCorners, useDraggable, useSensor, useSensors,
   type CollisionDetection, type DragEndEvent, type DragOverEvent, type DragStartEvent,
 } from '@dnd-kit/core';
 import { SortableContext, arrayMove, horizontalListSortingStrategy, sortableKeyboardCoordinates, useSortable, verticalListSortingStrategy } from '@dnd-kit/sortable';
@@ -14,7 +14,9 @@ import { api, ApiError } from '@/components/ui/api';
 import { ubDateTime } from '@/lib/format';
 import { CardDialog } from './CardDialog';
 import { AllCards } from './AllCards';
-import { imagesFrom, ubDay, uploadImage, type BoardData, type BoardInfo, type CardSummary, type Column } from './types';
+import { StockBadge } from './StockBadge';
+import { ReorderDialog } from '@/components/outflow/OutflowClient';
+import { LEVEL, imagesFrom, md, ubDay, uploadImage, type BoardData, type BoardInfo, type CardSummary, type Column, type StockBrief } from './types';
 
 const msg = (e: unknown) => (e instanceof ApiError ? e.message : e instanceof Error ? e.message : 'Алдаа гарлаа');
 const cid = (id: number) => `c${id}`;
@@ -81,7 +83,8 @@ function BoardView({ boardId }: { boardId: number }) {
   const [viewers, setViewers] = useState<Column | null>(null);
   const [copy, setCopy] = useState<CardSummary | null>(null);
   const [info, setInfo] = useState<string | null>(null);
-  const [active, setActive] = useState<{ type: 'card'; card: CardSummary } | { type: 'column'; col: Column } | null>(null);
+  const [active, setActive] = useState<{ type: 'card'; card: CardSummary } | { type: 'column'; col: Column } | { type: 'reorder'; row: ReorderRow } | null>(null);
+  const [addTo, setAddTo] = useState<ReorderRow | null>(null);
   const [composer, setComposer] = useState<{ columnId: number; files: File[] } | null>(null);
   const hovered = useRef<number | null>(null);
   const dragging = useRef(false);
@@ -140,6 +143,7 @@ function BoardView({ boardId }: { boardId: number }) {
     if (!d) return;
     dragging.current = true; snapshot.current = d.columns;
     const id = String(e.active.id);
+    if (id.startsWith('r')) { const row = e.active.data.current?.row as ReorderRow | undefined; if (row) setActive({ type: 'reorder', row }); return; }
     if (id.startsWith('c')) { const col = d.columns.find((c) => c.id === num(id)); if (col) setActive({ type: 'column', col }); }
     else { const card = d.columns.flatMap((c) => c.cards).find((k) => k.id === num(id)); if (card) setActive({ type: 'card', card }); }
   };
@@ -166,6 +170,13 @@ function BoardView({ boardId }: { boardId: number }) {
     dragging.current = false; setActive(null); lastDrag = Date.now();
     const a = String(e.active.id); const o = e.over ? String(e.over.id) : null;
     if (!d || !o) { if (snapshot.current && d) setD({ ...d, columns: snapshot.current }); return; }
+    // «🔴 Татах» баганаас бараа чирж баганад тавихад — ERP нэр, зурагтай карт
+    if (a.startsWith('r')) {
+      const row = e.active.data.current?.row as ReorderRow | undefined;
+      const col = o.startsWith('c') ? d.columns.find((c) => c.id === num(o)) : colOfCard(d.columns, num(o));
+      if (row && col) void addProduct(row, col);
+      return;
+    }
     if (a.startsWith('c')) {
       const ids = d.columns.map((c) => cid(c.id));
       const from = ids.indexOf(a); const to = ids.indexOf(o);
@@ -185,6 +196,11 @@ function BoardView({ boardId }: { boardId: number }) {
     const origIdx = orig ? orig.cards.findIndex((k) => k.id === num(a)) : -1;
     if (orig?.id === col.id && origIdx === index) return;
     void call(() => api('/api/board/cards', { method: 'POST', json: { action: 'move', cardId: num(a), columnId: col.id, index } }));
+  };
+
+  const addProduct = async (row: ReorderRow, col: Column) => {
+    await call(() => api('/api/board/cards', { method: 'POST', json: { action: 'add', columnId: col.id, productId: row.id, ...(row.suggestQty ? { qty: row.suggestQty } : {}) } }));
+    setInfo(`＋ «${row.name}» → «${col.name}»`); setTimeout(() => setInfo(null), 4000);
   };
 
   const loadMore = useCallback(async (col: Column) => {
@@ -210,9 +226,10 @@ function BoardView({ boardId }: { boardId: number }) {
         onDragCancel={() => { dragging.current = false; setActive(null); if (snapshot.current) setD({ ...d, columns: snapshot.current }); }}>
         <div className="-mx-[max(16px,env(safe-area-inset-left))] overflow-x-auto scroll-px-[max(16px,env(safe-area-inset-left))] px-[max(16px,env(safe-area-inset-left))] pb-3 max-sm:snap-x max-sm:snap-mandatory lg:-mx-7 lg:px-7" data-board>
           <div className="flex items-start gap-2 sm:gap-3">
+            {d.company && d.rights.price ? <ReorderColumn onAdd={setAddTo} /> : null}
             <SortableContext items={d.columns.map((c) => cid(c.id))} strategy={horizontalListSortingStrategy}>
               {d.columns.map((c) => (
-                <ColumnView key={c.id} col={c} edit={edit} colEdit={colEdit} price={d.rights.price} onViewers={() => setViewers(c)} onCopy={edit ? setCopy : undefined}
+                <ColumnView key={c.id} col={c} edit={edit} colEdit={colEdit} price={d.rights.price} company={d.company} onViewers={() => setViewers(c)} onCopy={edit ? setCopy : undefined}
                   onHover={() => { hovered.current = c.id; }} onOpen={setOpen} onMore={() => void loadMore(c)}
                   composer={composer?.columnId === c.id ? composer : null}
                   onComposer={(v) => setComposer(v ? { columnId: c.id, files: v.files } : null)}
@@ -225,10 +242,12 @@ function BoardView({ boardId }: { boardId: number }) {
         </div>
         <DragOverlay>
           {active?.type === 'card' ? <div className="w-[272px] rotate-2 opacity-95"><CardFace card={active.card} price={d.rights.price} /></div> : null}
+          {active?.type === 'reorder' ? <div className="w-[240px] rotate-2 opacity-95"><ReorderItemFace row={active.row} /></div> : null}
           {active?.type === 'column' ? <div className="w-[272px] rotate-1 rounded-[14px] bg-surface2 p-3 text-[14px] font-bold opacity-90 shadow-pop">{active.col.name}</div> : null}
         </DragOverlay>
       </DndContext>
       {open !== null ? <CardDialog cardId={open} columns={d.columns.map((c) => ({ id: c.id, name: c.name }))} onClose={() => setOpen(null)} onChanged={() => void load()} /> : null}
+      {addTo ? <PickColumnDialog title={`＋ «${addTo.name}» — аль баганад?`} columns={d.columns} onClose={() => setAddTo(null)} onPick={async (c) => { const r = addTo; setAddTo(null); await addProduct(r, c); }} /> : null}
       {copy ? <CopyDialog card={copy} columns={d.columns} onClose={() => setCopy(null)} onDone={(name) => { setCopy(null); setInfo(`⧉ Хууллаа → «${name}»`); setTimeout(() => setInfo(null), 4000); void load(); }} /> : null}
       {viewers ? <ViewersDialog col={viewers} onClose={() => setViewers(null)} onSaved={() => { setViewers(null); void load(); }} /> : null}
       {archive ? <ArchiveDialog boardId={d.id} edit={edit} price={d.rights.price} onClose={() => setArchive(false)} onChanged={() => void load()} onOpen={(id) => { setArchive(false); setOpen(id); }} /> : null}
@@ -236,8 +255,8 @@ function BoardView({ boardId }: { boardId: number }) {
   );
 }
 
-function ColumnView({ col, edit, colEdit, price, onViewers, onCopy, onHover, onOpen, onMore, composer, onComposer, onCreated, call, setErr }: {
-  col: Column; edit: boolean; colEdit: boolean; price: boolean; onViewers: () => void; onCopy?: (k: CardSummary) => void; onHover: () => void; onOpen: (id: number) => void; onMore: () => void;
+function ColumnView({ col, edit, colEdit, price, company, onViewers, onCopy, onHover, onOpen, onMore, composer, onComposer, onCreated, call, setErr }: {
+  col: Column; edit: boolean; colEdit: boolean; price: boolean; company: boolean; onViewers: () => void; onCopy?: (k: CardSummary) => void; onHover: () => void; onOpen: (id: number) => void; onMore: () => void;
   composer: { files: File[] } | null; onComposer: (v: { files: File[] } | null) => void; onCreated: () => void;
   call: (fn: () => Promise<unknown>) => Promise<void>; setErr: (s: string | null) => void;
 }) {
@@ -265,8 +284,9 @@ function ColumnView({ col, edit, colEdit, price, onViewers, onCopy, onHover, onO
           <h3 className="min-w-0 flex-1 whitespace-pre-wrap py-1 text-[12.5px] font-bold [overflow-wrap:anywhere] sm:text-[13.5px]" onDoubleClick={() => colEdit && setRename(col.name)}>{col.name}</h3>
         )}
         {col.resetsDate ? <span className="shrink-0 py-1 text-[12px]" title="Энэ баганад орохоор картын огноо тухайн өдрөөр шинэчлэгдэнэ" data-column-resets>📅</span> : null}
+        {col.marksOrdered ? <span className="shrink-0 py-1 text-[12px]" title="ERP бараатай карт энэ баганад орохоор «Бараа татах»-д «Захиалсан» болно" data-column-ordered>🚚</span> : null}
         <span className="shrink-0 py-1 text-[12px] font-semibold text-muted tabular-nums" data-column-total>{col.total}</span>
-        {colEdit ? <ColumnMenu col={col} onRename={() => setRename(col.name)} onViewers={col.viewers ? onViewers : undefined} call={call} setErr={setErr} /> : null}
+        {colEdit ? <ColumnMenu col={col} company={company} onRename={() => setRename(col.name)} onViewers={col.viewers ? onViewers : undefined} call={call} setErr={setErr} /> : null}
       </header>
       {col.viewers ? (
         <button type="button" onClick={onViewers} data-column-viewers={col.viewers.length}
@@ -280,12 +300,12 @@ function ColumnView({ col, edit, colEdit, price, onViewers, onCopy, onHover, onO
         </SortableContext>
         {col.cards.length < col.total ? <button type="button" onClick={onMore} className="py-2 text-[12.5px] font-semibold text-muted">… дахиад {col.total - col.cards.length}</button> : null}
       </div>
-      {edit ? <Composer columnId={col.id} state={composer} onState={onComposer} onCreated={onCreated} setErr={setErr} /> : null}
+      {edit ? <Composer columnId={col.id} company={company} price={price} state={composer} onState={onComposer} onCreated={onCreated} setErr={setErr} /> : null}
     </section>
   );
 }
 
-function ColumnMenu({ col, onRename, onViewers, call, setErr }: { col: Column; onRename: () => void; onViewers?: () => void; call: (fn: () => Promise<unknown>) => Promise<void>; setErr: (s: string | null) => void }) {
+function ColumnMenu({ col, company, onRename, onViewers, call, setErr }: { col: Column; company: boolean; onRename: () => void; onViewers?: () => void; call: (fn: () => Promise<unknown>) => Promise<void>; setErr: (s: string | null) => void }) {
   const [open, setOpen] = useState(false);
   return (
     <div className="relative shrink-0" onPointerDown={(e) => e.stopPropagation()}>
@@ -297,6 +317,10 @@ function ColumnMenu({ col, onRename, onViewers, call, setErr }: { col: Column; o
             setOpen(false);
             void call(() => api('/api/board/columns', { method: 'POST', json: { action: 'resetsDate', columnId: col.id, on: !col.resetsDate } }));
           }}>{col.resetsDate ? '📅 Огноо шинэчлэхээ болих' : '📅 Орохоор огноо шинэчлэгдэнэ'}</button>
+          {company ? <button type="button" data-column-ordered-toggle className="rounded-lg px-3 py-2 text-left hover:bg-surface2" onClick={() => {
+            setOpen(false);
+            void call(() => api('/api/board/columns', { method: 'POST', json: { action: 'marksOrdered', columnId: col.id, on: !col.marksOrdered } }));
+          }}>{col.marksOrdered ? '🚚 «Захиалсан» болгохоо болих' : '🚚 Орохоор «Захиалсан» болно'}</button> : null}
           {onViewers ? <button type="button" data-column-viewers-menu className="rounded-lg px-3 py-2 text-left hover:bg-surface2" onClick={() => { setOpen(false); onViewers(); }}>👁 Хэнд харагдах</button> : null}
           <button type="button" data-column-remove className="rounded-lg px-3 py-2 text-left text-bad-ink hover:bg-bad-soft" onClick={() => {
             setOpen(false);
@@ -336,7 +360,9 @@ export function CardFace({ card, price, onCopy }: { card: CardSummary; price: bo
           ) : null}
         </div>
         {card.title ? <p className="whitespace-pre-wrap text-[12px] leading-snug [overflow-wrap:anywhere] max-sm:line-clamp-2 sm:text-[13px]">{card.title}</p> : null}
-        {card.isNew || card.qty !== null || (price && (card.price || card.cargo)) || card.receipt || card.images > 1 || card.comments || card.hasNote || card.link ? <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] font-semibold text-muted sm:text-[11.5px]">
+        {card.code ? <span className="text-[11px] font-semibold text-muted [overflow-wrap:anywhere]" data-card-code>🏷 {card.code}</span> : null}
+        {card.stock ? <div><StockBadge s={card.stock} /></div> : null}
+        {card.isNew || card.qty !== null || (price && (card.price || card.cargo)) || card.receipt || card.images > 1 || card.comments || card.hasNote || card.link || card.links?.length ? <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] font-semibold text-muted sm:text-[11.5px]">
           {card.isNew ? <span className="rounded-md bg-accent px-1.5 py-0.5 text-on-accent">ШИНЭ БАРАА</span> : null}
           {card.qty !== null ? <span className="tabular-nums">× {card.qty}</span> : null}
           {price && card.price ? <span className="min-w-0 text-ink [overflow-wrap:anywhere]" data-card-price>¥ {card.price}</span> : null}
@@ -345,7 +371,7 @@ export function CardFace({ card, price, onCopy }: { card: CardSummary; price: bo
           {card.images > 1 ? <span>🖼 {card.images}</span> : null}
           {card.comments ? <span>💬 {card.comments}</span> : null}
           {card.hasNote ? <span title="Тайлбартай">📝</span> : null}
-          {card.link ? <span title="Линктэй">🔗</span> : null}
+          {(card.links?.length ?? (card.link ? 1 : 0)) ? <span title="Линктэй">🔗{(card.links?.length ?? 0) > 1 ? ` ${card.links!.length}` : ''}</span> : null}
         </div> : null}
       </div>
     </article>
@@ -378,23 +404,38 @@ function CopyDialog({ card, columns, onClose, onDone }: { card: CardSummary; col
 }
 
 /** «+ Карт нэмэх»: бичээд Enter; Ctrl+V-ээр зураг; файл чирж оруулна */
-function Composer({ columnId, state, onState, onCreated, setErr }: { columnId: number; state: { files: File[] } | null; onState: (v: { files: File[] } | null) => void; onCreated: () => void; setErr: (s: string | null) => void }) {
+interface ProductHit { id: number; code: string; name: string; thumb: string | null; stock?: StockBrief | null }
+
+/** «+ Карт нэмэх»: бичээд Enter (шинэ бараа); компанийн самбарт код/нэр бичихэд ERP-ийн бараа зурагтай гарна → сонгоход ERP нэрээр */
+function Composer({ columnId, company, price, state, onState, onCreated, setErr }: { columnId: number; company: boolean; price: boolean; state: { files: File[] } | null; onState: (v: { files: File[] } | null) => void; onCreated: () => void; setErr: (s: string | null) => void }) {
   const [title, setTitle] = useState('');
   const [busy, setBusy] = useState(false);
   const ref = useRef<HTMLTextAreaElement>(null);
+  const [hits, setHits] = useState<ProductHit[]>([]);
+  const reqId = useRef(0);
   const files = useMemo(() => state?.files ?? [], [state]);
+  useEffect(() => {
+    const t = title.trim();
+    if (!company || t.length < 2 || t.includes('\n') || t.length > 60) { setHits([]); return; }
+    const id = ++reqId.current;
+    const h = setTimeout(() => {
+      api<{ items: ProductHit[] }>(`/api/board/products?${new URLSearchParams({ columnId: String(columnId), q: t })}`)
+        .then((r) => { if (id === reqId.current) setHits(r.items); }).catch(() => undefined);
+    }, 250);
+    return () => clearTimeout(h);
+  }, [title, company, columnId]);
   const urls = useMemo(() => files.map((f) => URL.createObjectURL(f)), [files]);
   useEffect(() => () => urls.forEach((u) => URL.revokeObjectURL(u)), [urls]);
   useEffect(() => { if (state) setTimeout(() => ref.current?.focus(), 0); }, [state]);
   if (!state) return <button type="button" data-card-add onClick={() => onState({ files: [] })} className="m-2 mt-1 flex h-9 items-center gap-1.5 rounded-lg px-2 text-[13px] font-semibold text-muted hover:bg-surface">＋ Карт нэмэх</button>;
-  const submit = async () => {
+  const submit = async (productId?: number) => {
     const t = title.trim();
-    if (!t && !files.length) { onState(null); return; }
+    if (!t && !files.length && !productId) { onState(null); return; }
     setBusy(true);
     try {
-      const r = await api<{ id: number }>('/api/board/cards', { method: 'POST', json: { action: 'add', columnId, title: t, withImage: files.length > 0 } });
+      const r = await api<{ id: number }>('/api/board/cards', { method: 'POST', json: productId ? { action: 'add', columnId, productId, withImage: files.length > 0 } : { action: 'add', columnId, title: t, withImage: files.length > 0 } });
       for (const f of files) await uploadImage(r.id, f);
-      setTitle(''); onState({ files: [] }); setErr(null); onCreated();
+      setTitle(''); setHits([]); onState({ files: [] }); setErr(null); onCreated();
     } catch (e) { setErr(msg(e)); } finally { setBusy(false); }
   };
   const addFiles = (fs: File[]) => { if (fs.length) onState({ files: [...files, ...fs].slice(0, 10) }); };
@@ -409,8 +450,28 @@ function Composer({ columnId, state, onState, onCreated, setErr }: { columnId: n
       <textarea ref={ref} value={title} onChange={(e) => setTitle(e.target.value)} rows={3} maxLength={500} disabled={busy}
         onPaste={(e) => { const fs = imagesFrom(e.clipboardData); if (fs.length) { e.preventDefault(); addFiles(fs); } }}
         onKeyDown={(e) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); void submit(); } if (e.key === 'Escape') onState(null); }}
-        placeholder="Барааны нэр, тайлбар… (Ctrl+V — зураг)" aria-label="Картын нэр" data-card-title-input
+        placeholder={company ? 'Барааны код, нэр… (Ctrl+V — зураг)' : 'Барааны нэр, тайлбар… (Ctrl+V — зураг)'} aria-label="Картын нэр" data-card-title-input
         className="w-full resize-none rounded-[10px] border border-line bg-surface px-2.5 py-2 text-[13px] shadow-card focus:border-accent focus:outline-none" />
+      {hits.length ? (
+        <ul className="flex flex-col gap-1 rounded-[10px] border border-line bg-surface p-1 shadow-pop" data-product-hits>
+          <li className="px-1.5 pt-0.5 text-[11px] font-semibold text-muted">ERP-ийн бараа — дарахад ERP нэрээр:</li>
+          {hits.map((h) => (
+            <li key={h.id}>
+              <button type="button" disabled={busy} onClick={() => void submit(h.id)} data-product-hit={h.id}
+                className="flex w-full items-start gap-2 rounded-lg px-1.5 py-1.5 text-left hover:bg-surface2 disabled:opacity-60">
+                {/* eslint-disable-next-line @next/next/no-img-element */}
+                {h.thumb ? <img src={h.thumb} alt="" className="h-10 w-10 shrink-0 rounded-md object-cover" /> : <span className="h-10 w-10 shrink-0 rounded-md bg-surface2" />}
+                <span className="flex min-w-0 flex-1 flex-col gap-0.5">
+                  <span className="text-[12.5px] font-semibold leading-snug [overflow-wrap:anywhere]">{h.name}</span>
+                  <span className="text-[11px] text-muted [overflow-wrap:anywhere]">🏷 {h.code}</span>
+                  {price && h.stock ? <span><StockBadge s={h.stock} /></span> : null}
+                </span>
+              </button>
+            </li>
+          ))}
+          <li className="px-1.5 pb-0.5 text-[11px] text-muted">Шинэ бараа бол Enter — бичсэн нэрээр</li>
+        </ul>
+      ) : null}
       <div className="flex items-center gap-2">
         <Button size="sm" variant="primary" loading={busy} onClick={() => void submit()} data-card-save>Карт нэмэх</Button>
         <label className="cursor-pointer rounded-lg px-2 py-1.5 text-[12.5px] font-semibold text-muted hover:bg-surface">🖼 Зураг
@@ -515,6 +576,111 @@ function ViewersDialog({ col, onClose, onSaved }: { col: Column; onClose: () => 
             </label>
           ))}
         </div>
+      </div>
+    </Modal>
+  );
+}
+
+/* ───────────── #229d «🔴 Татах» багана (хуучин «Бараа татах» хуудас) ───────────── */
+
+interface ReorderRow {
+  id: number; code: string; name: string; thumb: string | null; level: keyof typeof LEVEL; available: number; pace: number; days: number | null;
+  order: { qty: number; expectedDay: string } | null; suggestQty?: number; nextOrderDay?: string | null; worstLabel: string | null;
+}
+
+function ReorderItemFace({ row, again }: { row: ReorderRow; again?: boolean }) {
+  const lv = LEVEL[row.level];
+  return (
+    <article className="overflow-hidden rounded-[12px] border border-line bg-surface shadow-card hover:border-accent/60">
+      <div className="flex gap-2 p-1.5 sm:p-2">
+        {/* eslint-disable-next-line @next/next/no-img-element */}
+        {row.thumb ? <img src={row.thumb} alt="" draggable={false} className="h-11 w-11 shrink-0 rounded-lg bg-surface2 object-cover sm:h-12 sm:w-12" /> : <span className="h-11 w-11 shrink-0 rounded-lg bg-surface2 sm:h-12 sm:w-12" />}
+        <div className="flex min-w-0 flex-1 flex-col gap-0.5">
+          <p className="text-[12px] font-semibold leading-snug [overflow-wrap:anywhere] max-sm:line-clamp-2 sm:text-[12.5px]">{row.name}</p>
+          <span className="text-[11px] text-muted [overflow-wrap:anywhere]">🏷 {row.code}{row.worstLabel ? ` · ${row.worstLabel}` : ''}</span>
+        </div>
+      </div>
+      <div className="flex flex-wrap items-center gap-1 px-1.5 pb-1.5 sm:px-2 sm:pb-2">
+        <span className={clsx('rounded-md px-1.5 py-0.5 text-[11px] font-bold tabular-nums', lv.cls)}>📦 {row.available}ш{row.days !== null ? ` · ${row.days} хоног` : ''}</span>
+        <span className={clsx('rounded-md px-1.5 py-0.5 text-[11px] font-bold', lv.cls)}>{row.order ? `🚚 ${row.order.qty}ш · ${md(row.order.expectedDay)}` : lv.l}</span>
+        {again && row.nextOrderDay ? <span className="rounded-md bg-bad px-1.5 py-0.5 text-[11px] font-extrabold text-white">🔴 {md(row.nextOrderDay)} тат{row.suggestQty ? ` ~${row.suggestQty}ш` : ''}</span> : null}
+      </div>
+    </article>
+  );
+}
+
+function ReorderItem({ row, again, onOpen, onAdd }: { row: ReorderRow; again: boolean; onOpen: () => void; onAdd: () => void }) {
+  const dr = useDraggable({ id: `r${row.id}`, data: { type: 'reorder', row } });
+  return (
+    <div ref={dr.setNodeRef} {...dr.attributes} {...dr.listeners} data-reorder-item={row.id}
+      onClick={() => { if (Date.now() - lastDrag > 250) onOpen(); }} className={clsx('relative cursor-pointer touch-manipulation', dr.isDragging && 'opacity-30')}>
+      <ReorderItemFace row={row} again={again} />
+      <button type="button" title="Баганад карт болгох" aria-label={`${row.name} — баганад нэмэх`} data-reorder-add
+        onPointerDown={(e) => e.stopPropagation()} onTouchStart={(e) => e.stopPropagation()} onKeyDown={(e) => e.stopPropagation()}
+        onClick={(e) => { e.stopPropagation(); onAdd(); }}
+        className="absolute bottom-1.5 right-1.5 grid h-7 w-7 place-items-center rounded-lg bg-accent text-[16px] font-bold text-on-accent shadow-card">＋</button>
+    </div>
+  );
+}
+
+/** Самбарын хамгийн зүүн талд: татах шаардлагатай бараа (Татах / Дахин тасрах / Захиалсан). Чирж эсвэл ＋-ээр баганад карт болгоно */
+function ReorderColumn({ onAdd }: { onAdd: (r: ReorderRow) => void }) {
+  const [tab, setTab] = useState<'need' | 'again' | 'ordered'>('need');
+  const [q, setQ] = useState(''); const [qd, setQd] = useState('');
+  const [d, setD] = useState<{ total: number; page: number; pages: number; counts: { need: number; ordered: number; again?: number }; rows: ReorderRow[] } | null>(null);
+  const [err, setErr] = useState<string | null>(null);
+  const [open, setOpen] = useState<ReorderRow | null>(null);
+  useEffect(() => { const t = setTimeout(() => setQd(q.trim()), 300); return () => clearTimeout(t); }, [q]);
+  const load = useCallback(async (page = 1) => {
+    try {
+      const r = await api<NonNullable<typeof d>>(`/api/reorder?${new URLSearchParams({ tab, page: String(page), ...(qd ? { q: qd } : {}) })}`);
+      setD((prev) => (page > 1 && prev ? { ...r, rows: [...prev.rows, ...r.rows.filter((x) => !prev.rows.some((y) => y.id === x.id))] } : r)); setErr(null);
+    } catch (e) { setErr(msg(e)); }
+  }, [tab, qd]);
+  useEffect(() => { void load(1); }, [load]);
+  const post = async (json: Record<string, unknown>) => {
+    try { const r = await api('/api/reorder', { method: 'POST', json }); await load(1); return r; } catch (e) { setErr(msg(e)); return null; }
+  };
+  const tabs: [typeof tab, string][] = [['need', `Татах${d ? ` ${d.counts.need}` : ''}`], ['again', `Дахин тасрах${d?.counts.again !== undefined ? ` ${d.counts.again}` : ''}`], ['ordered', `Захиалсан${d ? ` ${d.counts.ordered}` : ''}`]];
+  return (
+    <section data-reorder-column className="flex max-h-[calc(100dvh-210px)] min-h-[120px] w-[calc((100vw-40px)/2)] shrink-0 snap-start flex-col rounded-[14px] border border-bad/40 bg-bad-soft/40 max-sm:max-h-[calc(100dvh-175px)] sm:w-[272px]">
+      <header className="flex flex-col gap-1.5 px-2 pb-1.5 pt-2 sm:px-3 sm:pt-2.5">
+        <div className="flex items-start gap-1">
+          <h3 className="min-w-0 flex-1 py-1 text-[12.5px] font-bold sm:text-[13.5px]">🔴 Татах</h3>
+          <span className="shrink-0 py-1 text-[12px] font-semibold text-muted tabular-nums">{d?.total ?? ''}</span>
+        </div>
+        <div className="flex flex-wrap gap-1">
+          {tabs.map(([k, l]) => (
+            <button key={k} type="button" data-reorder-tab={k} onClick={() => setTab(k)}
+              className={clsx('rounded-full border px-2 py-0.5 text-[11px] font-bold', tab === k ? 'border-ink bg-ink text-on-ink' : 'border-line bg-surface text-muted')}>{l}</button>
+          ))}
+        </div>
+        <input type="search" value={q} onChange={(e) => setQ(e.target.value)} placeholder="Код, нэр…" aria-label="Татах бараа хайх"
+          className="h-8 min-w-0 rounded-lg border border-line bg-surface px-2 text-[12.5px]" />
+      </header>
+      <div className="flex min-h-[8px] flex-1 flex-col gap-1.5 overflow-y-auto px-1.5 pb-2 sm:gap-2 sm:px-2"
+        onScroll={(e) => { const el = e.currentTarget; if (d && d.page < d.pages && el.scrollTop + el.clientHeight > el.scrollHeight - 300) void load(d.page + 1); }}>
+        {err ? <p className="text-[12px] text-bad-ink">{err}</p> : null}
+        {d?.rows.map((r) => <ReorderItem key={r.id} row={r} again={tab === 'again'} onOpen={() => setOpen(r)} onAdd={() => onAdd(r)} />)}
+        {d && d.page < d.pages ? <button type="button" onClick={() => void load(d.page + 1)} className="py-2 text-[12.5px] font-semibold text-muted">… дахиад</button> : null}
+        {d && !d.rows.length ? <p className="py-4 text-center text-[12px] text-muted">{tab === 'need' ? 'Татах бараа алга ✓' : tab === 'again' ? 'Дахин тасрах бараа алга ✓' : 'Хоосон'}</p> : null}
+      </div>
+      {open ? <ReorderDialog row={{ id: open.id, name: open.name, code: open.code }} sub="бараа татах" detailUrl={`/api/reorder?view=detail&id=${open.id}`} onClose={() => { setOpen(null); void load(1); }} post={post} /> : null}
+    </section>
+  );
+}
+
+function PickColumnDialog({ title, columns, onClose, onPick }: { title: string; columns: Column[]; onClose: () => void; onPick: (c: Column) => void | Promise<void> }) {
+  return (
+    <Modal open onClose={onClose} title={title}>
+      <div className="flex flex-col gap-1.5 p-4" data-pick-column>
+        {!columns.length ? <p className="text-muted">Багана алга.</p> : null}
+        {columns.map((c) => (
+          <button key={c.id} type="button" onClick={() => void onPick(c)} data-pick-to={c.id}
+            className="flex min-h-11 items-center gap-2 rounded-[10px] border border-line bg-surface px-3 py-2 text-left text-[13.5px] font-bold hover:border-accent hover:bg-surface2">
+            <span className="min-w-0 flex-1 [overflow-wrap:anywhere]">{c.name}</span>
+          </button>
+        ))}
       </div>
     </Modal>
   );
