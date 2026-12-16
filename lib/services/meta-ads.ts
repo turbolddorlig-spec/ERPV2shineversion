@@ -1,0 +1,430 @@
+import { Prisma } from '@prisma/client';
+import { db } from '../db';
+import { badRequest, forbidden, notFound } from '../errors';
+import { writeAudit, type Actor } from '../audit';
+import { canEdit } from '../permissions';
+import { decrypt, encrypt } from '../secret';
+import type { UserActor } from './users';
+import { getConfig, writeBoost, type BoostState } from './outflow';
+
+/**
+ * #230 — Meta Ads-аас бүүстийн мэдээллийг автоматаар бөглөх (эзний шийдвэр).
+ *  • ЗӨВХӨН УНШИНА (ads_read): Meta-д юу ч бичихгүй — кампанит асаах/унтраах/төсөв өөрчлөх боломжгүй.
+ *  • Тохиргоо (Супер админ, компани бүрт өөрийн): ads_read түлхүүр (шифрлэгдэнэ, хэзээ ч хариунд гарахгүй), ad account-ууд «AD1 = act_…».
+ *  • 5 минут тутам (арын ажил) account бүрийн Active кампанит-ыг уншина: нэр, өдрийн төсөв (кампанит эсвэл идэвхтэй ad set-үүдийн нийлбэр).
+ *  • 1 Active кампанит = 1 бүүст. Нэрийн төгсгөлийн кодоор бараа танина: «sushi maker 0260» → 0260 → GSHOPY0260 (үсгийн угтвар хасаад тоогоор);
+ *    давхардвал / олдохгүй бол «❓ Танигдаагүй» — гараар нэг удаа холбоно (manualProductId), дараа нь өөрөө.
+ *  • Бараа бүрт: бүүст = Active кампанит-ын тоо, нийт өдрийн доллар = төсвийн нийлбэр (зорилт үүгээр), $ = нийт ÷ тоо, AD = хамгийн бага дугаар.
+ *    Өөрчлөлт бүр BoostEvent + түүхэнд «Meta (автомат)» нэрээр (одоогийн ашиг, анхааруулгын тооцоо хэвээр).
+ *  • Асаалттай үед Барааны гарцын бүүстийн талбарыг гараар засахгүй. Холболт 20 минутаас удаан амжилтгүй бол гараар засах түр нээгдэнэ.
+ *  • Account-ын валют USD биш бол тэр account-ыг бөглөхгүй (анхааруулга). Сүлжээ/түлхүүрийн алдаа гарвал юуг ч өөрчлөхгүй (хуучин төлөв хэвээр).
+ */
+const KEY_CFG = 'metaAds.config';
+const KEY_TOKEN = 'metaAds.token';
+const KEY_STATUS = 'metaAds.status';
+const INTERVAL_MS = 5 * 60_000;
+const STALE_MS = 20 * 60_000;
+const META_ACTOR: Actor = { id: null, name: 'Meta (автомат)' };
+const GRAPH = () => process.env.META_GRAPH_URL ?? 'https://graph.facebook.com/v19.0';
+const isTest = process.env.NODE_ENV === 'test';
+
+export interface MetaAccount { id: string; ad: number }
+interface Cfg { enabled: boolean; accounts: MetaAccount[] }
+interface AccStatus { id: string; ad: number; ok: boolean; name?: string; currency?: string; campaigns?: number; error?: string }
+export interface MetaStatus { lastRunAt?: string; lastOkAt?: string; error?: string | null; accounts?: AccStatus[]; okAccounts?: string[] }
+
+const isSA = (a: UserActor) => a.roles.includes('SUPER_ADMIN');
+const assertSA = (a: UserActor) => { if (!isSA(a)) throw forbidden('Зөвхөн Супер админ'); };
+const assertView = (a: UserActor) => { if (!canEdit(a.roles, 'goods-outflow')) throw forbidden(); };
+
+async function readCfg(): Promise<Cfg> {
+  const r = await db.appSetting.findUnique({ where: { key: KEY_CFG } });
+  const v = (r?.value ?? {}) as Partial<Cfg>;
+  return { enabled: !!v.enabled, accounts: Array.isArray(v.accounts) ? v.accounts : [] };
+}
+async function readToken(): Promise<string> {
+  const r = await db.appSetting.findUnique({ where: { key: KEY_TOKEN } });
+  const raw = typeof r?.value === 'string' ? r.value : '';
+  return raw ? decrypt(raw) ?? '' : '';
+}
+async function readStatus(): Promise<MetaStatus> {
+  const r = await db.appSetting.findUnique({ where: { key: KEY_STATUS } });
+  return (r?.value ?? {}) as MetaStatus;
+}
+async function writeStatus(s: MetaStatus) {
+  const value = s as unknown as Prisma.InputJsonValue;
+  await db.appSetting.upsert({ where: { key: KEY_STATUS }, create: { key: KEY_STATUS, value }, update: { value } });
+  managedCache = null;
+}
+
+let managedCache: { at: number; v: boolean } | null = null;
+/** Meta-гаас автоматаар бөглөж байгаа эсэх (асаалттай + сүүлийн 20 минутад амжилттай уншсан) */
+export async function metaManaged(): Promise<boolean> {
+  if (!isTest && managedCache && Date.now() - managedCache.at < 15_000) return managedCache.v;
+  const [cfg, st] = await Promise.all([readCfg(), readStatus()]);
+  const v = cfg.enabled && cfg.accounts.length > 0 && !!st.lastOkAt && Date.now() - Date.parse(st.lastOkAt) < STALE_MS;
+  managedCache = { at: Date.now(), v };
+  return v;
+}
+
+// ───────────── Нэрээс код таних (цэвэр функц — unit тест) ─────────────
+
+/** Кампанит-ын нэрийн төгсгөлөөс код: «… 0320 15$» → 0320, «… 0211A» → 0211A, «… TUS0259» → TUS0259 */
+export function codeToken(name: string): string | null {
+  const toks = name.trim().split(/[\s\-–—/|,;:()[\]]+/).filter(Boolean);
+  for (let i = toks.length - 1; i >= 0; i--) {
+    const raw = toks[i]!;
+    // «15$», «$19», «15usd», «2ш»-ийн тоо (1–3 орон) зэргийг алгасна
+    if (raw.includes('$') || /^\d{1,3}(usd)?$/i.test(raw)) continue;
+    const t = raw.replace(/^[^0-9A-Za-z]+|[^0-9A-Za-z]+$/g, '');
+    return /^[A-Za-z]*\d{4}[A-Za-z]?$/.test(t) ? t.toUpperCase() : null;
+  }
+  return null;
+}
+
+export interface CodeIndex { exact: Map<string, number[]>; num: Map<string, { id: number; prefix: string; suffix: string }[]> }
+export function buildIndex(products: { id: number; code: string }[]): CodeIndex {
+  const exact = new Map<string, number[]>(); const num = new Map<string, { id: number; prefix: string; suffix: string }[]>();
+  for (const p of products) {
+    const c = p.code.trim().toUpperCase();
+    exact.set(c, [...(exact.get(c) ?? []), p.id]);
+    const m = /^([A-Z]*)(\d{4})([A-Z]?)$/.exec(c);
+    if (m) num.set(m[2]!, [...(num.get(m[2]!) ?? []), { id: p.id, prefix: m[1]!, suffix: m[3]! }]);
+  }
+  return { exact, num };
+}
+/** Код → бараа. Давхардвал / олдохгүй бол шалтгаан (гараар холбоно) */
+export function matchCode(name: string, idx: CodeIndex): { productId: number; note: null } | { productId: null; note: string } {
+  const tok = codeToken(name);
+  if (!tok) return { productId: null, note: 'nocode' };
+  const m = /^([A-Z]*)(\d{4})([A-Z]?)$/.exec(tok)!;
+  const [, prefix, digits, suffix] = m as unknown as [string, string, string, string];
+  // Бүтэн кодоор («TUS0259») бичсэн бол шууд; зөвхөн тоогоор бол угтваргүй «0183» ч бусадтай адил нэр дэвшигч
+  const ex = prefix ? idx.exact.get(tok) : undefined;
+  if (ex?.length === 1) return { productId: ex[0]!, note: null };
+  let c = (idx.num.get(digits) ?? []).filter((x) => (!prefix || x.prefix === prefix) && (!suffix || x.suffix === suffix));
+  if (!suffix && c.length > 1) { const plain = c.filter((x) => x.suffix === ''); if (plain.length) c = plain; }
+  if (c.length === 1) return { productId: c[0]!.id, note: null };
+  return { productId: null, note: c.length ? `ambiguous:${tok}:${c.length}` : `notfound:${tok}` };
+}
+
+// ───────────── Meta Graph (зөвхөн GET) ─────────────
+
+class MetaError extends Error { constructor(msg: string, public fatal = true) { super(msg); } }
+async function graphGet(url: string, token: string): Promise<Record<string, unknown>> {
+  let r: Response;
+  try {
+    // Түлхүүрийг URL-д биш, header-т — лог, прокси-д гарахгүй
+    r = await fetch(url, { headers: { Authorization: `Bearer ${token}` }, signal: AbortSignal.timeout(25_000) });
+  } catch (e) { throw new MetaError(`Meta-тай холбогдож чадсангүй (${(e as Error).name === 'TimeoutError' ? 'хугацаа хэтэрсэн' : 'сүлжээ'})`); }
+  const j = (await r.json().catch(() => ({}))) as { error?: { message?: string; code?: number } } & Record<string, unknown>;
+  if (!r.ok || j.error) {
+    const code = j.error?.code;
+    if (code === 190 || r.status === 401) throw new MetaError('Түлхүүр буруу эсвэл хугацаа нь дууссан — Тохиргоонд шинэ түлхүүр оруулна уу');
+    if (code === 200 || code === 10 || r.status === 403) throw new MetaError('Энэ ad account-ыг унших эрх түлхүүрт алга (ads_read, account-д хандах эрх)', false);
+    if (code === 100) throw new MetaError('Ad account олдсонгүй — act_ дугаараа шалгана уу', false);
+    if (code === 4 || code === 17 || code === 613 || code === 80004) throw new MetaError('Meta хүсэлтийн хязгаар хэтэрсэн — дараа дахин уншина');
+    throw new MetaError(`Meta алдаа: ${String(j.error?.message ?? `HTTP ${r.status}`).slice(0, 200)}`);
+  }
+  return j;
+}
+const q = (path: string, params: Record<string, string>) => {
+  const u = new URL(`${GRAPH()}/${path}`);
+  for (const [k, v] of Object.entries(params)) u.searchParams.set(k, v);
+  return u.toString();
+};
+
+interface RawAdset { effective_status?: string; daily_budget?: string; lifetime_budget?: string; start_time?: string; end_time?: string }
+interface RawCampaign { id: string; name?: string; effective_status?: string; daily_budget?: string; lifetime_budget?: string; start_time?: string; stop_time?: string; adsets?: { data?: RawAdset[] } }
+
+/** Өдрийн төсөв (цент): өдрийн төсөв, эсвэл нийт төсөв ÷ хоног */
+function perDay(daily?: string, life?: string, start?: string, end?: string): number | null {
+  const d = Number(daily); if (daily && d > 0) return Math.round(d);
+  const l = Number(life);
+  if (life && l > 0 && start && end) { const days = Math.max(1, Math.round((Date.parse(end) - Date.parse(start)) / 86_400_000)); return Math.round(l / days); }
+  return null;
+}
+/** Кампанит идэвхтэй эсэх (кампанит ACTIVE + дор хаяж 1 ACTIVE ad set) ба өдрийн төсөв */
+export function campaignState(c: RawCampaign): { active: boolean; cents: number | null } {
+  const ads = (c.adsets?.data ?? []).filter((a) => a.effective_status === 'ACTIVE');
+  if (c.effective_status !== 'ACTIVE' || !ads.length) return { active: false, cents: null };
+  const cbo = perDay(c.daily_budget, c.lifetime_budget, c.start_time, c.stop_time);
+  if (cbo !== null) return { active: true, cents: cbo };
+  const parts = ads.map((a) => perDay(a.daily_budget, a.lifetime_budget, a.start_time, a.end_time)).filter((x): x is number => x !== null);
+  return { active: true, cents: parts.length ? parts.reduce((s, x) => s + x, 0) : null };
+}
+
+async function fetchAccount(acc: MetaAccount, token: string) {
+  const info = await graphGet(q(acc.id, { fields: 'name,currency,account_status' }), token) as { name?: string; currency?: string };
+  const out: RawCampaign[] = [];
+  let url: string | null = q(`${acc.id}/campaigns`, {
+    fields: 'id,name,effective_status,daily_budget,lifetime_budget,start_time,stop_time,adsets.limit(100){effective_status,daily_budget,lifetime_budget,start_time,end_time}',
+    effective_status: '["ACTIVE"]', limit: '100',
+  });
+  for (let i = 0; url && i < 50; i++) {
+    const j = await graphGet(url, token) as { data?: RawCampaign[]; paging?: { next?: string } };
+    out.push(...(j.data ?? []));
+    url = j.paging?.next ?? null;
+  }
+  return { name: String(info.name ?? ''), currency: String(info.currency ?? ''), campaigns: out };
+}
+
+// ───────────── Уншиж хадгалах, бараанд тусгах ─────────────
+
+let running = false;
+/** Арын ажил (минут тутам дуудагдана; 5 минутаас өмнө дахин уншихгүй). force — СА «Одоо унших» */
+export async function syncMetaAds(opts: { force?: boolean } = {}): Promise<{ ran: boolean; ok?: boolean; changed?: number; error?: string }> {
+  const cfg = await readCfg();
+  if (!cfg.enabled || !cfg.accounts.length) return { ran: false };
+  const st = await readStatus();
+  if (!opts.force && st.lastRunAt && Date.now() - Date.parse(st.lastRunAt) < INTERVAL_MS - 10_000) return { ran: false };
+  if (running) return { ran: false };
+  running = true;
+  const now = new Date();
+  try {
+    const token = await readToken();
+    if (!token) { await writeStatus({ ...st, lastRunAt: now.toISOString(), error: 'Түлхүүр оруулаагүй' }); return { ran: true, ok: false, error: 'Түлхүүр оруулаагүй' }; }
+    const accounts: AccStatus[] = [];
+    const fetched: { acc: MetaAccount; campaigns: RawCampaign[] }[] = [];
+    try {
+      for (const acc of cfg.accounts) {
+        try {
+          const r = await fetchAccount(acc, token);
+          if (r.currency !== 'USD') { accounts.push({ id: acc.id, ad: acc.ad, ok: false, name: r.name, currency: r.currency, error: `Валют ${r.currency || '?'} — зөвхөн USD account-ыг бөглөнө` }); continue; }
+          accounts.push({ id: acc.id, ad: acc.ad, ok: true, name: r.name, currency: r.currency, campaigns: r.campaigns.length });
+          fetched.push({ acc, campaigns: r.campaigns });
+        } catch (e) {
+          // Түлхүүр, сүлжээ, хязгаар — бүхэлдээ зогсооно (хагас уншаад бараа унтраахгүй). Account-ын эрх / дугаар буруу — тэр account-ыг л алгасна.
+          if (e instanceof MetaError && !e.fatal) { accounts.push({ id: acc.id, ad: acc.ad, ok: false, error: e.message }); continue; }
+          throw e;
+        }
+      }
+    } catch (e) {
+      const msg = e instanceof MetaError ? e.message : 'Meta-г уншихад алдаа гарлаа';
+      if (!(e instanceof MetaError)) console.error('[meta-ads]', (e as Error).message);
+      await writeStatus({ ...st, lastRunAt: now.toISOString(), error: msg });
+      return { ran: true, ok: false, error: msg };
+    }
+    const products = await db.product.findMany({ where: { status: { not: 'ARCHIVED' } }, select: { id: true, code: true } });
+    const idx = buildIndex(products);
+    const okIds = fetched.map((f) => f.acc.id);
+    await db.$transaction(async (tx) => {
+      for (const { acc, campaigns } of fetched) {
+        const seen: string[] = [];
+        for (const c of campaigns) {
+          const s = campaignState(c);
+          const name = String(c.name ?? '').slice(0, 300);
+          const m = matchCode(name, idx);
+          seen.push(String(c.id));
+          await tx.$executeRaw`
+            INSERT INTO "MetaAdCampaign" (id, "accountId", "adNumber", name, status, active, "dailyCents", "productId", "matchNote", "seenAt", "updatedAt")
+            VALUES (${String(c.id)}, ${acc.id}, ${acc.ad}, ${name}, ${s.active ? 'ACTIVE' : 'NO_ADSET'}, ${s.active}, ${s.cents}, ${m.productId}, ${m.note}, ${now}, ${now})
+            ON CONFLICT (id) DO UPDATE SET "accountId" = EXCLUDED."accountId", "adNumber" = EXCLUDED."adNumber", name = EXCLUDED.name, status = EXCLUDED.status,
+              active = EXCLUDED.active, "dailyCents" = EXCLUDED."dailyCents", "productId" = EXCLUDED."productId", "matchNote" = EXCLUDED."matchNote",
+              "seenAt" = EXCLUDED."seenAt", "updatedAt" = EXCLUDED."updatedAt"`;
+        }
+        // Жагсаалтад ороогүй (унтраасан, устгасан) кампанит → идэвхгүй
+        await tx.metaAdCampaign.updateMany({ where: { accountId: acc.id, active: true, ...(seen.length ? { id: { notIn: seen } } : {}) }, data: { active: false, status: 'OFF' } });
+        await tx.metaAdCampaign.updateMany({ where: { accountId: acc.id, active: false, status: { not: 'OFF' }, ...(seen.length ? { id: { notIn: seen } } : {}) }, data: { status: 'OFF' } });
+      }
+    }, { timeout: 60_000, maxWait: 10_000 });
+    const failed = accounts.filter((a) => !a.ok);
+    await writeStatus({ lastRunAt: now.toISOString(), lastOkAt: now.toISOString(), error: failed.length ? failed.map((a) => `AD${a.ad}: ${a.error}`).join('; ') : null, accounts, okAccounts: okIds });
+    const changed = await applyToProducts(okIds);
+    return { ran: true, ok: true, changed };
+  } finally {
+    running = false;
+  }
+}
+
+/** Бараа бүрийн бүүстийг Active кампанит-уудаас (зөвхөн амжилттай уншсан account-ууд) тооцож, өөрчлөгдсөнийг бичнэ */
+async function applyToProducts(okAccounts: string[]): Promise<number> {
+  const cfg = await getConfig();
+  const rows = okAccounts.length ? await db.metaAdCampaign.findMany({ where: { active: true, accountId: { in: okAccounts } } }) : [];
+  const agg = new Map<number, { zones: number; known: number; knownN: number; ad: number }>();
+  for (const r of rows) {
+    const pid = r.manualProductId ?? r.productId; if (!pid) continue;
+    const a = agg.get(pid) ?? { zones: 0, known: 0, knownN: 0, ad: r.adNumber };
+    a.zones++; a.ad = Math.min(a.ad, r.adNumber);
+    if (r.dailyCents !== null) { a.known += r.dailyCents; a.knownN++; }
+    agg.set(pid, a);
+  }
+  const boosted = await db.productMarketing.findMany({ where: { OR: [{ zones: { gt: 0 } }, { dollarTotal: { not: null } }] } });
+  const ids = [...new Set([...agg.keys(), ...boosted.map((b) => b.productId)])];
+  if (!ids.length) return 0;
+  const [cur, products] = await Promise.all([
+    db.productMarketing.findMany({ where: { productId: { in: ids } } }),
+    db.product.findMany({ where: { id: { in: ids } }, select: { id: true, code: true, name: true } }),
+  ]);
+  const cm = new Map(cur.map((c) => [c.productId, c])); const pm = new Map(products.map((p) => [p.id, p]));
+  let changed = 0;
+  for (const id of ids) {
+    const p = pm.get(id); if (!p) continue;
+    const c = cm.get(id); const a = agg.get(id);
+    let next: BoostState;
+    if (a) {
+      // Төсөв нь тодорхойгүй кампанит (ховор) — тодорхой кампанит-уудын дунджаар
+      const totalCents = a.knownN ? Math.round((a.known / a.knownN) * a.zones) : null;
+      const dollarTotal = totalCents === null ? null : Math.max(1, Math.round(totalCents / 100));
+      const dollar = dollarTotal === null ? c?.dollar ?? cfg.defaultDollar : Math.max(1, Math.round(dollarTotal / a.zones));
+      next = { zones: a.zones, dollar, dollarTotal, adNumber: a.ad };
+    } else next = { zones: 0, dollar: c?.dollar ?? cfg.defaultDollar, dollarTotal: null, adNumber: c?.adNumber ?? null };
+    if (c && c.zones === next.zones && c.dollar === next.dollar && c.dollarTotal === next.dollarTotal && c.adNumber === next.adNumber) continue;
+    if (!c && next.zones === 0) continue;
+    const r = await writeBoost(META_ACTOR, p, next, { source: 'meta' });
+    if (r.changed) changed++;
+  }
+  return changed;
+}
+
+// ───────────── Тохиргоо (Супер админ) ─────────────
+
+export async function getMetaAdsSettings(actor: UserActor) {
+  assertSA(actor);
+  const [cfg, token, st, unknown] = await Promise.all([readCfg(), readToken(), readStatus(), unknownCount()]);
+  return {
+    enabled: cfg.enabled, accounts: cfg.accounts, tokenSet: !!token, tokenHint: token ? `…${token.slice(-4)}` : null,
+    status: st, managed: await metaManaged(), unknown,
+  };
+}
+
+export async function setMetaAdsSettings(actor: UserActor, b: { token?: unknown; accounts?: unknown; enabled?: unknown }) {
+  assertSA(actor);
+  const cur = await readCfg();
+  const next: Cfg = { ...cur };
+  const changed: string[] = [];
+  if (b.accounts !== undefined) {
+    if (!Array.isArray(b.accounts) || b.accounts.length > 20) throw badRequest('Ad account-ын жагсаалт буруу (20 хүртэл)');
+    const list: MetaAccount[] = [];
+    for (const x of b.accounts as { id?: unknown; ad?: unknown }[]) {
+      const raw = String(x?.id ?? '').trim().replace(/^act_/i, '');
+      if (!/^\d{5,20}$/.test(raw)) throw badRequest(`Ad account дугаар буруу: «${String(x?.id ?? '').slice(0, 30)}» (жишээ: act_1234567890)`);
+      const ad = Number(x?.ad);
+      if (!Number.isInteger(ad) || ad < 1 || ad > 999) throw badRequest('AD дугаар 1–999');
+      const id = `act_${raw}`;
+      if (list.some((l) => l.id === id)) throw badRequest(`${id} давхардсан`);
+      if (list.some((l) => l.ad === ad)) throw badRequest(`AD${ad} давхардсан`);
+      list.push({ id, ad });
+    }
+    next.accounts = list; changed.push('accounts');
+  }
+  if (b.enabled !== undefined) { next.enabled = !!b.enabled; changed.push('enabled'); }
+  let tokenEnc: string | null = null;
+  if (b.token !== undefined && String(b.token).trim()) {
+    const t = String(b.token).trim();
+    if (t.length < 20 || t.length > 1000 || /\s/.test(t)) throw badRequest('Түлхүүр буруу');
+    tokenEnc = encrypt(t); changed.push('token');
+  }
+  if (next.enabled && !next.accounts.length) throw badRequest('Эхлээд ad account нэмнэ үү');
+  if (next.enabled && !tokenEnc && !(await readToken())) throw badRequest('Эхлээд түлхүүр оруулна уу');
+  await db.$transaction(async (tx) => {
+    const v = next as unknown as Prisma.InputJsonValue;
+    await tx.appSetting.upsert({ where: { key: KEY_CFG }, create: { key: KEY_CFG, value: v, updatedById: actor.id }, update: { value: v, updatedById: actor.id } });
+    if (tokenEnc) await tx.appSetting.upsert({ where: { key: KEY_TOKEN }, create: { key: KEY_TOKEN, value: tokenEnc, updatedById: actor.id }, update: { value: tokenEnc, updatedById: actor.id } });
+    // Түлхүүр түүхэнд хэзээ ч бичигдэхгүй
+    await writeAudit(actor, 'settings.meta_ads', 'AppSetting', KEY_CFG, { changed, enabled: next.enabled, accounts: next.accounts } as unknown as Prisma.InputJsonValue, tx, ['settings']);
+  });
+  managedCache = null;
+  return getMetaAdsSettings(actor);
+}
+
+/** «Шалгах»: account бүрийн нэр, валют, Active кампанит-ын тоо — юуг ч хадгалахгүй, бараанд тусгахгүй */
+export async function testMetaAds(actor: UserActor) {
+  assertSA(actor);
+  const [cfg, token] = await Promise.all([readCfg(), readToken()]);
+  if (!token) throw badRequest('Түлхүүр оруулаагүй байна');
+  if (!cfg.accounts.length) throw badRequest('Ad account нэмээгүй байна');
+  const products = await db.product.findMany({ where: { status: { not: 'ARCHIVED' } }, select: { id: true, code: true } });
+  const idx = buildIndex(products);
+  const out: (AccStatus & { active?: number; matched?: number; unknown?: number })[] = [];
+  for (const acc of cfg.accounts) {
+    try {
+      const r = await fetchAccount(acc, token);
+      const act = r.campaigns.filter((c) => campaignState(c).active);
+      const matched = act.filter((c) => matchCode(String(c.name ?? ''), idx).productId !== null).length;
+      out.push({ id: acc.id, ad: acc.ad, ok: r.currency === 'USD', name: r.name, currency: r.currency, campaigns: r.campaigns.length, active: act.length, matched, unknown: act.length - matched,
+        ...(r.currency !== 'USD' ? { error: `Валют ${r.currency || '?'} — зөвхөн USD account-ыг бөглөнө` } : {}) });
+    } catch (e) { out.push({ id: acc.id, ad: acc.ad, ok: false, error: e instanceof MetaError ? e.message : 'Алдаа гарлаа' }); }
+  }
+  return { accounts: out };
+}
+
+export async function syncNow(actor: UserActor) {
+  assertSA(actor);
+  const r = await syncMetaAds({ force: true });
+  if (!r.ran) throw badRequest('Автомат унших унтраастай эсвэл уншиж байна');
+  await writeAudit(actor, 'meta_ads.sync', 'AppSetting', KEY_STATUS, { ok: !!r.ok, changed: r.changed ?? 0, error: r.error ?? null });
+  return r;
+}
+
+// ───────────── Кампанит жагсаалт, гараар холбох (маркетинг) ─────────────
+
+async function unknownCount() {
+  const st = await readStatus();
+  const ok = st.okAccounts ?? [];
+  if (!ok.length) return 0;
+  return db.metaAdCampaign.count({ where: { active: true, productId: null, manualProductId: null, accountId: { in: ok } } });
+}
+
+/** Барааны гарцын дээрх төлөв: автомат эсэх, сүүлд уншсан, алдаа, танигдаагүй тоо */
+export async function metaBanner(actor: UserActor) {
+  assertView(actor);
+  const cfg = await readCfg();
+  if (!cfg.enabled) return { enabled: false as const };
+  const [st, managed, unknown] = await Promise.all([readStatus(), metaManaged(), unknownCount()]);
+  return { enabled: true as const, managed, lastOkAt: st.lastOkAt ?? null, error: st.error ?? null, unknown };
+}
+
+const PAGE = 50;
+/** tab: unknown (Танигдаагүй) | active (бүх Active) | product (нэг барааны кампанит-ууд) */
+export async function metaCampaigns(actor: UserActor, p: { tab?: string; q?: string; page?: number; productId?: unknown }) {
+  assertView(actor);
+  const st = await readStatus();
+  const ok = st.okAccounts ?? [];
+  const where: Prisma.MetaAdCampaignWhereInput = { accountId: { in: ok } };
+  if (p.tab === 'product') {
+    const pid = Number(p.productId);
+    if (!Number.isInteger(pid) || pid <= 0) throw badRequest('Бараа буруу');
+    where.OR = [{ manualProductId: pid }, { manualProductId: null, productId: pid }];
+  } else {
+    where.active = true;
+    if (p.tab !== 'active') { where.productId = null; where.manualProductId = null; }
+  }
+  const qq = String(p.q ?? '').trim().slice(0, 60);
+  if (qq) where.name = { contains: qq, mode: 'insensitive' };
+  const total = await db.metaAdCampaign.count({ where });
+  const pages = Math.max(1, Math.ceil(total / PAGE));
+  const page = Math.min(Math.max(1, Number(p.page) || 1), pages);
+  const rows = await db.metaAdCampaign.findMany({ where, orderBy: [{ active: 'desc' }, { seenAt: 'desc' }, { name: 'asc' }], skip: (page - 1) * PAGE, take: PAGE });
+  const pids = [...new Set(rows.map((r) => r.manualProductId ?? r.productId).filter((x): x is number => !!x))];
+  const prods = pids.length ? await db.product.findMany({ where: { id: { in: pids } }, select: { id: true, code: true, name: true, status: true } }) : [];
+  const pm = new Map(prods.map((x) => [x.id, x]));
+  return {
+    rows: rows.map((r) => {
+      const pid = r.manualProductId ?? r.productId; const pr = pid ? pm.get(pid) : undefined;
+      return { id: r.id, name: r.name, ad: r.adNumber, active: r.active, dollar: r.dailyCents === null ? null : Math.round(r.dailyCents) / 100, note: r.matchNote, manual: r.manualProductId !== null, linkedByName: r.linkedByName,
+        seenAt: r.seenAt, product: pr ? { id: pr.id, code: pr.code, name: pr.name, stopped: pr.status !== 'ACTIVE' } : null };
+    }),
+    total, page, pages, unknown: await unknownCount(), lastOkAt: st.lastOkAt ?? null,
+  };
+}
+
+/** Кампанит-ыг бараатай гараар холбох (productId хоосон бол гараар холбосныг арилгаж, нэрээр танихад буцна) */
+export async function linkCampaign(actor: UserActor, b: { campaignId?: unknown; productId?: unknown }) {
+  assertView(actor);
+  const id = String(b.campaignId ?? '');
+  const c = await db.metaAdCampaign.findUnique({ where: { id } });
+  if (!c) throw notFound('Кампанит олдсонгүй');
+  let product: { id: number; code: string; name: string } | null = null;
+  if (b.productId !== null && b.productId !== undefined && b.productId !== '') {
+    product = await db.product.findFirst({ where: { id: Number(b.productId), status: { not: 'ARCHIVED' } }, select: { id: true, code: true, name: true } });
+    if (!product) throw notFound('Бараа олдсонгүй');
+  }
+  await db.$transaction(async (tx) => {
+    await tx.metaAdCampaign.update({ where: { id }, data: { manualProductId: product?.id ?? null, linkedByName: product ? actor.name : null } });
+    await writeAudit(actor, 'meta_ads.link', 'MetaAdCampaign', id, { campaign: c.name, product: product ? `${product.code} ${product.name}` : null, before: c.manualProductId }, tx);
+  });
+  // Холбоосыг шууд тусгана (Meta-г дахин уншихгүй)
+  if (await metaManaged()) await applyToProducts((await readStatus()).okAccounts ?? []);
+  return { ok: true };
+}

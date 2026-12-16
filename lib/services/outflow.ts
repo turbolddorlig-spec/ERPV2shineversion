@@ -1,7 +1,7 @@
 import { Prisma, type Role } from '@prisma/client';
 import { db } from '../db';
 import { badRequest, conflict, forbidden, notFound } from '../errors';
-import { writeAudit } from '../audit';
+import { writeAudit, type Actor } from '../audit';
 import { canEdit, canSeeCost } from '../permissions';
 import { dateOnly, isYmd, ubDay, ubDayStart, ubHourNow, ymdOf } from '../ubdate';
 import { addDays } from './delivery/core';
@@ -137,16 +137,19 @@ export async function unitsByDay(from: string, to: string, productIds?: number[]
 
 // ───────────── Бүүстийн цагийн хуваарь ба зардал ─────────────
 
-interface Seg { from: number; to: number; dollar: number; zones: number }
+interface Seg { from: number; to: number; dollar: number; zones: number; total: number | null }
+/** #230: зорилт (өдрийн нийт доллар) — Meta-гаас бол кампанит бүрийн төсвийн нийлбэр, гараар бол бүүст × $ */
+export const boostTarget = (x: { zones: number; dollar: number; dollarTotal?: number | null; total?: number | null }) =>
+  x.zones <= 0 ? 0 : (x.dollarTotal ?? x.total ?? x.zones * x.dollar);
 /** Бараа бүрийн бүүстийн хэсгүүд [from, to) — BoostEvent-ээс (өмнөх хамгийн сүүлийн төлвөөс эхлэн) */
 async function boostSegments(productIds: number[], fromMs: number, toMs: number): Promise<Map<number, Seg[]>> {
   const out = new Map<number, Seg[]>();
   if (!productIds.length) return out;
-  const evs = await db.$queryRaw<{ productId: number; at: Date; dollar: number; zones: number }[]>`
-    SELECT "productId", at, dollar, zones FROM "BoostEvent" WHERE "productId" IN (${Prisma.join(productIds)}) AND at >= ${new Date(fromMs)} AND at < ${new Date(toMs)}
+  const evs = await db.$queryRaw<{ productId: number; at: Date; dollar: number; zones: number; total: number | null }[]>`
+    SELECT "productId", at, dollar, zones, "dollarTotal" AS total FROM "BoostEvent" WHERE "productId" IN (${Prisma.join(productIds)}) AND at >= ${new Date(fromMs)} AND at < ${new Date(toMs)}
     UNION ALL
     -- Цонхны өмнөх ХАМГИЙН СҮҮЛИЙН төлөв (аудит А1: өмнө нь дэд асуулгад ORDER BY байгаагүй тул хамгийн эхнийх нь сонгогддог байв)
-    (SELECT DISTINCT ON ("productId") "productId", at, dollar, zones FROM "BoostEvent" WHERE "productId" IN (${Prisma.join(productIds)}) AND at < ${new Date(fromMs)}
+    (SELECT DISTINCT ON ("productId") "productId", at, dollar, zones, "dollarTotal" AS total FROM "BoostEvent" WHERE "productId" IN (${Prisma.join(productIds)}) AND at < ${new Date(fromMs)}
      ORDER BY "productId", at DESC, id DESC)
     ORDER BY 1, 2`;
   const by = new Map<number, typeof evs>();
@@ -159,7 +162,7 @@ async function boostSegments(productIds: number[], fromMs: number, toMs: number)
       if (e.zones <= 0) continue;
       const s = Math.max(e.at.getTime(), fromMs);
       const t = Math.min(i + 1 < list.length ? list[i + 1]!.at.getTime() : toMs, toMs);
-      if (t > s) segs.push({ from: s, to: t, dollar: e.dollar, zones: e.zones });
+      if (t > s) segs.push({ from: s, to: t, dollar: e.dollar, zones: e.zones, total: e.total });
     }
     out.set(pid, segs);
   }
@@ -170,10 +173,10 @@ async function boostSegments(productIds: number[], fromMs: number, toMs: number)
  * Зорилт = бүүстийн тоо × $ захиалга (1 захиалга = $1). Зардал: захиалга бүрт 1$ (ханш, 3,600₮);
  * асаалттай мөртлөө 0 захиалга бол зарцуулсан бүтэн дүн ($ × бүүст × ханш).
  */
-type Peak = { dollar: number; zones: number } | null;
-/** Хугацаанд бүүст хамгийн их байсан төлөв (үнэлгээ: хүлээгдэж буй = бүс × $) */
+type Peak = { dollar: number; zones: number; total: number | null } | null;
+/** Хугацаанд бүүст хамгийн их байсан төлөв (үнэлгээ: хүлээгдэж буй = өдрийн нийт доллар) */
 const peakBoost = (segs: Seg[] | undefined, fromMs: number, toMs: number) =>
-  (segs ?? []).filter((g) => g.to > fromMs && g.from < toMs).reduce<{ dollar: number; zones: number } | null>((m, g) => (!m || g.zones * g.dollar > m.zones * m.dollar ? { dollar: g.dollar, zones: g.zones } : m), null);
+  (segs ?? []).filter((g) => g.to > fromMs && g.from < toMs).reduce<Peak>((m, g) => (!m || boostTarget(g) > boostTarget(m) ? { dollar: g.dollar, zones: g.zones, total: g.total } : m), null);
 
 // ───────────── Бүүстийн ашиг ─────────────
 
@@ -193,7 +196,7 @@ function profitOf(cfg: OutflowConfig, p: { price: number; costPrice: number | nu
   const oppDelivery = orders * (cfg.oppCost + cfg.deliveryCost);
   // Эзний шийдвэр (#153): зорилт = бүүстийн тоо × $ захиалга; бүүстийн зардал захиалга бүрт ханш (1$),
   // асаалттай мөртлөө 0 захиалга бол өдөрт зарцуулсан бүтэн дүн
-  const target = pk ? pk.zones * pk.dollar : 0;
+  const target = pk ? boostTarget(pk) : 0;
   const boost = !pk ? 0 : orders > 0 ? orders * cfg.rate : target * cfg.rate;
   const profit = revenue - cost - oppDelivery - boost;
   /** Нэг захиалгын ашиг */
@@ -214,7 +217,7 @@ function profitOf(cfg: OutflowConfig, p: { price: number; costPrice: number | nu
 export type AlertLevel = 'RED' | 'ORANGE';
 export interface BoostAlert {
   productId: number; code: string; name: string; level: AlertLevel; reasons: string[]; pages: { name: string; n: number }[];
-  watchedUntil: Date | null; watchedBy: string | null; boostOnAt: Date | null; zones: number; dollar: number; ownerName: string | null;
+  watchedUntil: Date | null; watchedBy: string | null; boostOnAt: Date | null; zones: number; dollar: number; dollarTotal: number | null; ownerName: string | null;
 }
 let alertCache: { at: number; list: BoostAlert[] } | null = null;
 /** Кэш хүчингүй болох бүрт нэмэгдэнэ — өмнө эхэлсэн тооцоо хуучин үр дүнгээ кэшлэхгүй */
@@ -266,15 +269,20 @@ async function computeAlertsNow(gen: number): Promise<BoostAlert[]> {
     GROUP BY 1, 2`;
   const since = new Map(sinceRows.map((r) => [r.productId, r]));
   // Асаалттай байх үедээ $ буурсан эсэх (сүүлийн 48 цаг)
-  const recentEv = await db.boostEvent.findMany({ where: { productId: { in: ids }, at: { gte: new Date(now - 48 * HOUR) } }, orderBy: [{ productId: 'asc' }, { at: 'asc' }], select: { productId: true, at: true, dollar: true, zones: true, byName: true } });
-  const prevEv = await db.$queryRaw<{ productId: number; dollar: number; zones: number }[]>`
-    SELECT DISTINCT ON ("productId") "productId", dollar, zones FROM "BoostEvent" WHERE "productId" = ANY(${ids}::int[]) AND at < ${new Date(now - 48 * HOUR)} ORDER BY "productId", at DESC`;
+  const recentEv = await db.boostEvent.findMany({ where: { productId: { in: ids }, at: { gte: new Date(now - 48 * HOUR) } }, orderBy: [{ productId: 'asc' }, { at: 'asc' }], select: { productId: true, at: true, dollar: true, zones: true, dollarTotal: true, byName: true } });
+  const prevEv = await db.$queryRaw<{ productId: number; dollar: number; zones: number; dollarTotal: number | null }[]>`
+    SELECT DISTINCT ON ("productId") "productId", dollar, zones, "dollarTotal" FROM "BoostEvent" WHERE "productId" = ANY(${ids}::int[]) AND at < ${new Date(now - 48 * HOUR)} ORDER BY "productId", at DESC`;
   const lastState = new Map(prevEv.map((e) => [e.productId, e]));
   const dollarDrops = new Map<number, { from: number; to: number; by: string }>();
   for (const e of recentEv) {
     const prev = lastState.get(e.productId);
-    if (prev && prev.zones > 0 && e.zones > 0 && e.dollar < prev.dollar) dollarDrops.set(e.productId, { from: prev.dollar, to: e.dollar, by: e.byName });
-    lastState.set(e.productId, { productId: e.productId, dollar: e.dollar, zones: e.zones });
+    if (prev && prev.zones > 0 && e.zones > 0) {
+      // #230: Meta-гаас (нийт доллартай) бол бүүстийн тоо буураагүй мөртлөө нийт өдрийн доллар буурсныг; гараар бол $ буурсныг
+      if (prev.dollarTotal !== null && e.dollarTotal !== null) {
+        if (e.zones >= prev.zones && e.dollarTotal < prev.dollarTotal) dollarDrops.set(e.productId, { from: prev.dollarTotal, to: e.dollarTotal, by: e.byName });
+      } else if (e.dollar < prev.dollar) dollarDrops.set(e.productId, { from: prev.dollar, to: e.dollar, by: e.byName });
+    }
+    lastState.set(e.productId, { productId: e.productId, dollar: e.dollar, zones: e.zones, dollarTotal: e.dollarTotal });
   }
   const list: BoostAlert[] = [];
   const pageDays = new Map<number, string>();
@@ -321,7 +329,7 @@ async function computeAlertsNow(gen: number): Promise<BoostAlert[]> {
     if (!level) continue;
     const w = watchMap.get(pm.productId);
     list.push({ productId: p.id, code: p.code, name: p.name, level, reasons, pages: [], watchedUntil: w?.until ?? null, watchedBy: w?.byName ?? null,
-      boostOnAt: pm.boostOnAt, zones: pm.zones, dollar: pm.dollar, ownerName: pm.ownerName });
+      boostOnAt: pm.boostOnAt, zones: pm.zones, dollar: pm.dollar, dollarTotal: pm.dollarTotal, ownerName: pm.ownerName });
   }
   // Пэйж бүрийн захиалга (анхааруулгын өдрөөр) — аль пэйж дээрх бүүст ажиллахгүй байгааг харуулна
   if (list.length) {
@@ -392,6 +400,8 @@ export async function watchProduct(actor: UserActor, productIdIn: unknown) {
 export interface OutflowRow {
   id: number; code: string; name: string; price: number; imageKey: string | null;
   dollar: number; zones: number; adNumber: number | null; ownerId: string | null; ownerName: string | null; doneAt: Date | null; doneByName: string | null; note: string;
+  /** #230: Meta-гаас уншсан нийт өдрийн доллар (null = бүүст × $) */
+  dollarTotal: number | null;
   daily: number[]; weekTotal: number; avg: number; phones: number[]; phoneWeek: number; variantCount: number;
   /** Бөөний захиалга өдөр бүр: тоо ба ширхэг (#117) — өнгө, дунджид орохгүй */
   bulk: { n: number; qty: number }[];
@@ -475,7 +485,7 @@ async function allRowsNow(gen: number): Promise<OutflowRow[]> {
     const img = p.images[0]?.fileKey ?? null;
     return {
       id: p.id, code: p.code, name: p.name, price: p.price, imageKey: img,
-      dollar: m?.dollar ?? 5, zones: m?.zones ?? 0, adNumber: m?.adNumber ?? null, ownerId: m?.ownerId ?? null, ownerName: m?.ownerName ?? null,
+      dollar: m?.dollar ?? 5, zones: m?.zones ?? 0, adNumber: m?.adNumber ?? null, dollarTotal: m?.dollarTotal ?? null, ownerId: m?.ownerId ?? null, ownerName: m?.ownerName ?? null,
       doneAt: m?.doneAt ?? null, doneByName: m?.doneByName ?? null, note: m?.note ?? '',
       daily: d, weekTotal: week, phones: ph.get(p.id) ?? Array(7).fill(0), phoneWeek: phW.get(p.id) ?? 0, variantCount: p._count.variants,
       bulk: bulkM.get(p.id) ?? Array.from({ length: 7 }, () => ({ n: 0, qty: 0 })),
@@ -662,31 +672,46 @@ async function marketers() {
 /** $, Бүүст, AD — маркетинг бүгд бүх бараанд (хуучин шиг); өөрчлөлт бүр цагтай (BoostEvent) */
 export async function saveBoost(actor: UserActor, b: { productId?: unknown; dollar?: unknown; zones?: unknown; adNumber?: unknown }) {
   assertView(actor);
+  // #230: Meta-гаас автоматаар уншиж байгаа үед гараар засахгүй (холболт тасарвал түр нээгдэнэ)
+  const { metaManaged } = await import('./meta-ads');
+  if (await metaManaged()) throw forbidden('Бүүстийг Meta-гаас автоматаар бөглөж байна — Ads Manager дээр асааж, унтрааж, доллараа солино уу');
   const productId = Number(b.productId);
   const p = await db.product.findUnique({ where: { id: productId }, select: { id: true, code: true, name: true } });
   if (!p) throw notFound('Бараа олдсонгүй');
   const cfg = await getConfig();
+  const cur = await db.productMarketing.findUnique({ where: { productId } });
+  const dollar = b.dollar === undefined ? cur?.dollar ?? cfg.defaultDollar : cleanInt(b.dollar, '$', 1, 10_000);
+  const zones = b.zones === undefined ? cur?.zones ?? 0 : cleanInt(b.zones, 'Бүүст', 0, 1000);
+  const adNumber = b.adNumber === undefined ? cur?.adNumber ?? null : b.adNumber === '' || b.adNumber === null ? null : cleanInt(b.adNumber, 'AD', 0, 100000);
+  return (await writeBoost(actor, p, { dollar, zones, adNumber, dollarTotal: null })).row;
+}
+
+export interface BoostState { dollar: number; zones: number; adNumber: number | null; dollarTotal: number | null }
+/**
+ * Бүүстийн төлөвийг бичнэ (гараар эсвэл #230 Meta-гаас): ProductMarketing + BoostEvent (цагтай) + түүх.
+ * Өөрчлөлтгүй бол юу ч бичихгүй. Буцаах: { row, changed }.
+ */
+export async function writeBoost(actor: Actor, p: { id: number; code: string; name: string }, next: BoostState, extra?: Record<string, unknown>) {
+  const productId = p.id;
+  const { dollar, zones, adNumber, dollarTotal } = next;
   return db.$transaction(async (tx) => {
     await tx.$executeRaw`SELECT pg_advisory_xact_lock(7400, ${productId}::int)`;
     const cur = await tx.productMarketing.findUnique({ where: { productId } });
-    const dollar = b.dollar === undefined ? cur?.dollar ?? cfg.defaultDollar : cleanInt(b.dollar, '$', 1, 10_000);
-    const zones = b.zones === undefined ? cur?.zones ?? 0 : cleanInt(b.zones, 'Бүүст', 0, 1000);
-    const adNumber = b.adNumber === undefined ? cur?.adNumber ?? null : b.adNumber === '' || b.adNumber === null ? null : cleanInt(b.adNumber, 'AD', 0, 100000);
-    if (cur && cur.dollar === dollar && cur.zones === zones && cur.adNumber === adNumber) return cur;
+    if (cur && cur.dollar === dollar && cur.zones === zones && cur.adNumber === adNumber && cur.dollarTotal === dollarTotal) return { row: cur, changed: false };
     const now = new Date();
     const boostOnAt = zones > 0 ? (cur?.zones ? cur.boostOnAt ?? now : now) : null;
     const r = await tx.productMarketing.upsert({
       where: { productId },
-      create: { productId, dollar, zones, adNumber, boostOnAt, updatedByName: actor.name },
-      update: { dollar, zones, adNumber, boostOnAt, updatedByName: actor.name },
+      create: { productId, dollar, zones, adNumber, dollarTotal, boostOnAt, updatedByName: actor.name },
+      update: { dollar, zones, adNumber, dollarTotal, boostOnAt, updatedByName: actor.name },
     });
-    await tx.boostEvent.create({ data: { productId, at: now, dollar, zones, adNumber, byId: actor.id, byName: actor.name } });
+    await tx.boostEvent.create({ data: { productId, at: now, dollar, zones, adNumber, dollarTotal, byId: actor.id, byName: actor.name } });
     const action = !cur?.zones && zones > 0 ? 'outflow.boost_on' : cur?.zones && zones === 0 ? 'outflow.boost_off' : 'outflow.boost';
-    await writeAudit(actor, action, 'ProductMarketing', String(productId), { product: `${p.code} ${p.name}`, before: cur ? { dollar: cur.dollar, zones: cur.zones, adNumber: cur.adNumber } : null, after: { dollar, zones, adNumber } }, tx);
-    return r;
-  }, { timeout: 20_000, maxWait: 10_000 }).then((r) => {
-    patchRows([productId], (x) => { x.dollar = r.dollar; x.zones = r.zones; x.adNumber = r.adNumber; });
-    return r;
+    await writeAudit(actor, action, 'ProductMarketing', String(productId), { product: `${p.code} ${p.name}`, before: cur ? { dollar: cur.dollar, zones: cur.zones, adNumber: cur.adNumber, dollarTotal: cur.dollarTotal } : null, after: { dollar, zones, adNumber, dollarTotal }, ...(extra ?? {}) } as Prisma.InputJsonValue, tx);
+    return { row: r, changed: true };
+  }, { timeout: 20_000, maxWait: 10_000 }).then((x) => {
+    if (x.changed) { const r = x.row; patchRows([productId], (y) => { y.dollar = r.dollar; y.zones = r.zones; y.adNumber = r.adNumber; y.dollarTotal = r.dollarTotal; }); }
+    return x;
   }).finally(() => { alertCache = null; alertGen++; shortCache = null; shortGen++; profCache = null; }); // Аудит #152: хадгалсны ДАРАА цэвэрлэнэ; «Бараа татах» бүүстээс хамаарахгүй — хэвээр
 }
 
@@ -991,7 +1016,7 @@ export async function evaluation(actor: UserActor, dateIn: unknown) {
     const items = [...(by.get(u.id) ?? [])].map((pid) => {
       const pk = peakBoost(segs.get(pid), d0, d1);
       const orders = am.get(pid)?.orders ?? 0; // #117: захиалгаар (бөөний нэг захиалга = 1)
-      const expected = pk ? pk.zones * (pk.dollar || 5) : 0;
+      const expected = pk ? boostTarget({ ...pk, dollar: pk.dollar || 5 }) : 0;
       return { productId: pid, code: pn.get(pid)?.code ?? '', name: pn.get(pid)?.name ?? '', dollar: pk?.dollar ?? null, zones: pk?.zones ?? 0, expected, orders, cls: classify(orders, expected) };
     }).filter((x) => x.zones > 0 || x.orders > 0).sort((a, b) => b.orders - a.orders);
     const s = sm.get(u.id);
@@ -1100,10 +1125,11 @@ export async function profitDetail(actor: UserActor, productIdIn: unknown) {
   const unitCost = p.costPrice ?? Math.round((p.price * cfg.costPct) / 100);
   const margin = p.price - unitCost - cfg.oppCost - cfg.deliveryCost;
   const zones = pm?.zones ?? 0, dollar = pm?.dollar ?? cfg.defaultDollar;
+  const target = boostTarget({ zones, dollar, dollarTotal: pm?.dollarTotal ?? null });
   return {
     product: { id: p.id, code: p.code, name: p.name, price: p.price, costPrice: p.costPrice, unitCost, costEstimated: p.costPrice === null },
     cfg: { oppCost: cfg.oppCost, deliveryCost: cfg.deliveryCost, rate: cfg.rate, costPct: cfg.costPct },
-    boost: { dollar, zones, target: zones * dollar, dailySpend: zones * dollar * cfg.rate, boostOnAt: pm?.boostOnAt ?? null },
+    boost: { dollar, zones, dollarTotal: pm?.dollarTotal ?? null, target, dailySpend: target * cfg.rate, boostOnAt: pm?.boostOnAt ?? null },
     marginBeforeBoost: margin,
     /** Бүүсттэй захиалгын ашиг = бүүстгүй ашиг − 1$ (#153) */
     perOrder: margin - cfg.rate,

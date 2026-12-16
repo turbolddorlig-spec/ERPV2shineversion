@@ -78,6 +78,10 @@ export async function runJobsOnce(opts: { owner?: string } = {}): Promise<JobRes
       // #228: автомат хуваарилалт идэвхтэй бол (00:00 хүртэл) шинээр орж ирсэн «Шинэ» захиалгыг бүсээр онооно
       const aa = await safe('auto-assign', async () => (await import('./services/delivery/auto-assign')).autoAssignTick());
       if (aa?.assigned) console.log(`[jobs] автомат хуваарилалт: ${aa.assigned} оноосон, ${aa.left} үлдсэн`);
+      // #230: Meta Ads-аас бүүст (зөвхөн уншина; 5 минут тутам — дотроо хязгаартай)
+      const ma = await safe('meta-ads', async () => (await import('./services/meta-ads')).syncMetaAds());
+      if (ma?.ran && ma.ok && ma.changed) console.log(`[jobs] Meta бүүст: ${ma.changed} бараа шинэчлэгдсэн`);
+      if (ma?.ran && !ma.ok) console.error(`[jobs] Meta бүүст уншиж чадсангүй: ${ma.error}`);
       const hb = JSON.stringify({ at: new Date().toISOString(), failed });
       await db.$executeRaw`INSERT INTO "AppSetting" (key, value, "updatedAt") VALUES (${HEARTBEAT_KEY}, ${hb}::jsonb, now())
         ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, "updatedAt" = now()`;

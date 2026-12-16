@@ -1504,6 +1504,8 @@ model ProductMarketing {
   /// Бүүстийн тоо (0 = унтарсан)
   zones         Int       @default(0)
   adNumber      Int?
+  /// #230: Meta-гаас уншсан нийт өдрийн доллар (кампанит бүрийн төсвийн нийлбэр); гараар бөглөсөн бол null → бүүст × $
+  dollarTotal   Int?
   /// Одоогийн бүүст асаасан мөч (0 → >0); унтраахад null
   boostOnAt     DateTime?
   updatedAt     DateTime  @updatedAt
@@ -1521,6 +1523,8 @@ model BoostEvent {
   dollar    Int
   zones     Int
   adNumber  Int?
+  /// #230: Meta-гаас уншсан нийт өдрийн доллар (null = бүүст × $)
+  dollarTotal Int?
   byId      String?  @db.Uuid
   byName    String
 
@@ -1810,4 +1814,34 @@ model BoardCardComment {
   card BoardCard @relation(fields: [cardId], references: [id], onDelete: Restrict)
 
   @@index([cardId, id])
+}
+
+/// #230: Meta Ads-ийн кампанит (зөвхөн уншина) — 1 Active кампанит = 1 бүүст; нэрийн төгсгөлийн кодоор бараа танина
+model MetaAdCampaign {
+  /// Meta-гийн кампанит ID
+  id              String   @id
+  /// act_…
+  accountId       String
+  /// Тохиргоонд өгсөн AD дугаар
+  adNumber        Int
+  name            String
+  /// Meta-гийн effective_status (эсвэл OFF — жагсаалтаас алга болсон)
+  status          String
+  active          Boolean  @default(false)
+  /// Өдрийн төсөв (центээр); тодорхойгүй бол null
+  dailyCents      Int?
+  /// Нэрээр автоматаар таньсан бараа
+  productId       Int?
+  /// Гараар холбосон бараа (танихаас давуу)
+  manualProductId Int?
+  /// Танигдаагүй шалтгаан: nocode | notfound:0260 | ambiguous:0259:2
+  matchNote       String?
+  linkedByName    String?
+  seenAt          DateTime @default(now())
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @default(now()) @updatedAt
+
+  @@index([productId])
+  @@index([manualProductId])
+  @@index([active])
 }

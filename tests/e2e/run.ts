@@ -795,6 +795,25 @@ async function main() {
     check('самбар: хоосон баганыг устгав (карт архивт)', rm.status === 200, rm.text.slice(0, 80));
   }
 
+  // ───── #230 Meta Ads (зөвхөн уншина) — эрх, түлхүүр гарахгүй ─────
+  {
+    const saM = await loginAs('80000001');
+    const mkM = await loginAs('80000140');
+    const opM = await loginAs('80000006');
+    const st = await req('/api/meta-ads?view=settings', { cookie: saM.cookie });
+    check('Meta Ads: тохиргоо СА-д харагдана (түлхүүр гарахгүй)', st.status === 200 && st.text.includes('"tokenSet":') && !/"token":"/.test(st.text), st.text.slice(0, 120));
+    const stMk = await req('/api/meta-ads?view=settings', { cookie: mkM.cookie });
+    const setMk = await req('/api/meta-ads', { cookie: mkM.cookie, method: 'POST', body: { action: 'settings', enabled: true } });
+    check('Meta Ads: маркетинг тохиргоо харах/засах эрхгүй', stMk.status === 403 && setMk.status === 403, `${stMk.status} ${setMk.status}`);
+    const bad = await req('/api/meta-ads', { cookie: saM.cookie, method: 'POST', body: { action: 'settings', accounts: [{ id: 'abc', ad: 1 }] } });
+    check('Meta Ads: буруу ad account татгалзана', bad.status === 400, bad.text.slice(0, 80));
+    const bn = await req('/api/meta-ads?view=banner', { cookie: mkM.cookie });
+    const bnOp = await req('/api/meta-ads?view=banner', { cookie: opM.cookie });
+    check('Meta Ads: Барааны гарцын төлөв маркетингт, операторт үгүй', bn.status === 200 && bn.text.includes('"enabled"') && bnOp.status === 403, `${bn.status} ${bnOp.status}`);
+    const cmp = await req('/api/meta-ads?view=campaigns&tab=unknown', { cookie: mkM.cookie });
+    check('Meta Ads: кампанит жагсаалт хуудаслагдана', cmp.status === 200 && cmp.text.includes('"pages":'), cmp.text.slice(0, 80));
+  }
+
   // ───── «Зөвхөн ажлын байрнаас» (#86) ─────
   {
     const sa7 = await loginAs('80000001');
