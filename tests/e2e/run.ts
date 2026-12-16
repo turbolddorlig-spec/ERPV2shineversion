@@ -759,6 +759,15 @@ async function main() {
     const whP = await req(`/api/board/cards/${cardId}`, { cookie: (await loginAs('80000132')).cookie, method: 'PATCH', body: { title: 'e2e карт 2', price: 'хакер' } });
     const saC = await req(`/api/board/cards/${cardId}`, { cookie: saB.cookie });
     check('самбар: сонгогдсон агуулах карт засна, үнэ өөрчилж чадахгүй', whP.status === 200 && saC.text.includes('e2e-үнэ-777') && saC.text.includes('e2e карт 2'), whP.text.slice(0, 80));
+    const rd = await req('/api/board/columns', { cookie: saB.cookie, method: 'POST', body: { action: 'resetsDate', columnId: colId, on: true } });
+    const rdMk = await req('/api/board/columns', { cookie: mk.cookie, method: 'POST', body: { action: 'resetsDate', columnId: colId, on: false } });
+    check('самбар: «огноо шинэчлэх» багана — СА тохируулна, маркетинг үгүй', rd.status === 200 && rdMk.status === 403, `${rd.status} ${rdMk.status}`);
+    const cp = await req('/api/board/cards', { cookie: saB.cookie, method: 'POST', body: { action: 'copy', cardId, columnId: colId } });
+    const cpMk = await req('/api/board/cards', { cookie: mk.cookie, method: 'POST', body: { action: 'copy', cardId, columnId: colId } });
+    check('самбар: ⧉ Copy — СА хуулна, маркетинг хуулахгүй', cp.status === 201 && cpMk.status === 403, `${cp.status} ${cpMk.status} ${cp.text.slice(0, 80)}`);
+    const mkTabs = await req('/api/board', { cookie: mk.cookie });
+    check('самбар: маркетингт зөвхөн «Бүх бараа»', mkTabs.status === 200 && mkTabs.text.includes('"boards":[]') && mkTabs.text.includes('"all":true'), mkTabs.text.slice(0, 120));
+    if (cp.status === 201) await req(`/api/board/cards/${JSON.parse(cp.text).id}`, { cookie: saB.cookie, method: 'POST', body: { action: 'archive' } });
     await req(`/api/board/cards/${cardId}`, { cookie: saB.cookie, method: 'POST', body: { action: 'archive' } });
     const rm = await req('/api/board/columns', { cookie: saB.cookie, method: 'POST', body: { action: 'remove', columnId: colId } });
     check('самбар: хоосон баганыг устгав (карт архивт)', rm.status === 200, rm.text.slice(0, 80));

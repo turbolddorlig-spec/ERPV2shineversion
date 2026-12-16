@@ -1713,6 +1713,8 @@ model BoardColumn {
   position   Float
   archivedAt DateTime?
   createdAt  DateTime  @default(now())
+  /// #229c: энэ баганад зөөхөд картын огноо тухайн өдрөөр шинэчлэгдэнэ (жишээ «Төлбөр төлсөн»)
+  resetsDate Boolean   @default(false)
 
   board   Board               @relation(fields: [boardId], references: [id], onDelete: Restrict)
   cards   BoardCard[]
@@ -1721,7 +1723,7 @@ model BoardColumn {
   @@index([boardId, archivedAt, position])
 }
 
-/// #229b (эзэн): компанийн самбарын баганыг сонгосон хүмүүст л харуулна (Супер админ үргэлж харна). Хоосон = зөвхөн Супер админ
+/// #229b/#229c (эзэн): самбарын (компани + нийлүүлэгч) баганыг сонгосон хүмүүст л харуулна (Супер админ үргэлж харна). Хоосон = зөвхөн Супер админ
 model BoardColumnViewer {
   columnId    Int
   userId      String
@@ -1750,6 +1752,8 @@ model BoardCard {
   createdById    String?
   createdByName  String
   createdAt      DateTime  @default(now())
+  /// #229c: картын огноо (null = createdAt). «Огноо шинэчлэх» баганад орход тухайн өдрөөр
+  datedAt        DateTime?
   updatedAt      DateTime  @default(now()) @updatedAt
   archivedAt     DateTime?
   archivedByName String?

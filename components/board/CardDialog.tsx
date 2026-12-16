@@ -8,13 +8,13 @@ import { Lightbox } from '@/components/ui/Lightbox';
 import { api, ApiError } from '@/components/ui/api';
 import { ItemPicker, type PickLine } from '@/components/stock/ItemPicker';
 import { ubDateTime } from '@/lib/format';
-import { imagesFrom, isHttp, uploadImage, type Rights } from './types';
+import { imagesFrom, isHttp, ubDay, uploadImage, type Rights } from './types';
 
 const msg = (e: unknown) => (e instanceof ApiError ? e.message : e instanceof Error ? e.message : 'Алдаа гарлаа');
 
 interface Detail {
   card: {
-    id: number; boardId: number; columnId: number; columnName: string; title: string; qty: number | null; link: string; note: string; isNew: boolean;
+    id: number; boardId: number; columnId: number; columnName: string; date: string; title: string; qty: number | null; link: string; note: string; isNew: boolean;
     createdAt: string; createdByName: string; archivedAt: string | null; version: number;
     receipt: { id: number; qty: number | null; at: string | null; by: string | null } | null;
     price?: string; cargo?: string;
@@ -86,7 +86,7 @@ export function CardDialog({ cardId, columns, onClose, onChanged }: { cardId: nu
   const c = d?.card;
   return (
     <Modal open onClose={close} size="xl" title={c ? (c.title.split('\n')[0]!.slice(0, 80) || `Карт #${c.id}`) : 'Карт'}
-      subtitle={c ? `«${c.columnName}» · ${c.createdByName} · ${ubDateTime(c.createdAt)}${c.archivedAt ? ' · 🗄 Архивласан' : ''}` : undefined}>
+      subtitle={c ? `📅 ${ubDay(c.date)} · «${c.columnName}» · ${c.createdByName} · үүсгэсэн ${ubDateTime(c.createdAt)}${c.archivedAt ? ' · 🗄 Архивласан' : ''}` : undefined}>
       <div className="flex flex-col gap-4 p-4 md:flex-row" data-card-dialog>
         {!d || !f || !c ? <p className="py-8 text-center text-muted">{err ?? 'Ачаалж байна…'}</p> : (
           <>

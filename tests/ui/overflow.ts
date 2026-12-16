@@ -177,6 +177,7 @@ async function main() {
     // #229 Бараа татах самбар: урт нэртэй карт, картын цонх, маркетингийн «Бүх бараа»
     { name: 'Бараа татах самбар', path: '/board', act: async (p) => { await p.waitForSelector('[data-board-column], [data-column-add]'); await p.waitForTimeout(800); } },
     { name: 'Бараа татах самбар: карт', path: '/board', act: async (p) => { await p.waitForSelector('[data-board-card]'); await p.locator('[data-board-card]').first().click(); await p.waitForSelector('[data-card-fields]'); await p.waitForTimeout(500); } },
+    { name: 'Бараа татах самбар: ⧉ Copy', path: '/board', act: async (p) => { await p.waitForSelector('[data-card-copy]'); await p.locator('[data-card-copy]').first().click(); await p.waitForSelector('[data-copy-dialog]'); await p.waitForTimeout(400); } },
     { name: 'Бараа татах самбар: Бүх бараа (маркетинг)', path: '/board', as: '80000140', act: async (p) => { await p.waitForSelector('[data-board-all]'); await p.waitForTimeout(800); } },
     { name: 'Барааны гарц: бараа татах', path: '/goods-outflow?tab=reorder' },
     { name: 'Барааны гарц: нөөцийн цонх', path: '/goods-outflow?sort=cover', act: async (p) => { await p.locator('[data-reorder-chip]:visible').first().click(); await p.waitForTimeout(1500); } },

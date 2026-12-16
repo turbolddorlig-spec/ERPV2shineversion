@@ -41,6 +41,9 @@ const ccol = async (bid: number, name: string, viewers: UserActor[] = [pur]) => 
 };
 const card = async (who: UserActor, columnId: number, title: string, extra: Record<string, unknown> = {}) => (await B.addCard(who, { columnId, title, ...extra })).id;
 const titles = async (who: UserActor, bid: number) => (await B.getBoard(who, bid)).columns.map((c) => [c.name, c.cards.map((k) => k.title)]);
+/** /board-media URL → fileKey (canSeeImage) */
+const fk = (url: string) => url.replace('/board-media/', '').replace(/-(sm|md|lg)\.webp$/, '');
+const allTitles = async (who: UserActor, q?: string) => (await B.allCards(who, { q })).columns.map((c) => [c.boardName, c.name, c.cards.map((k) => k.title)]);
 const png = () => sharp({ create: { width: 40, height: 30, channels: 3, background: { r: 200, g: 10, b: 10 } } }).png().toBuffer();
 
 describe('#229 Бараа татах самбар', () => {
@@ -58,8 +61,8 @@ describe('#229 Бараа татах самбар', () => {
     expect(s1.boards.map((b) => [b.name, b.edit])).toEqual([['Дэлгүүр А', true]]);
     const m = await B.boardsFor(mk);
     expect([m.boards.length, m.all]).toEqual([0, true]);
-    const w = await B.boardsFor(wh);
-    expect(w.boards.map((b) => [b.kind, b.edit])).toEqual([['shop', false], ['shop', false]]);
+    // агуулах: багана сонгогдоогүй бол юу ч харахгүй (#229c — нийлүүлэгчийн самбар ч сонголтоор)
+    await expect(B.boardsFor(wh)).rejects.toMatchObject({ status: 403 });
     await expect(B.boardsFor(op)).rejects.toMatchObject({ status: 403 });
     // нийлүүлэгч бусдын самбарт хүрэхгүй
     const b2 = await boardId(sa, 'shop', 'Дэлгүүр Б');
@@ -84,14 +87,14 @@ describe('#229 Бараа татах самбар', () => {
     expect(await seen(wh, comp)).toBeUndefined();
     expect(await seen(sup1, shopB)).toBe('50ю');
     expect(await seen(sa, shopB)).toBe('50ю');
-    // маркетинг: компанийн баганад сонгогдоогүй → зөвхөн нийлүүлэгчийнх
-    expect((await B.allCards(mk, {})).items.map((x) => x.title)).toEqual(['Нийлүүлэгчийн бараа']);
+    // маркетинг: сонгогдоогүй бол юу ч харахгүй; сонгосны дараа багана тус бүрээрээ
+    expect(await allTitles(mk)).toEqual([]);
     await B.setColumnViewers(sa, { columnId: c1, userIds: [pur.id, wh.id, mk.id] });
+    await B.setColumnViewers(sa, { columnId: sc, userIds: [mk.id] });
+    expect(await allTitles(mk)).toEqual([[expect.any(String), 'Төлбөр төлсөн', ['12/11 нойлд наадаг юм']], ['Дэлгүүр А', 'Ирсэн', ['Нийлүүлэгчийн бараа']]]);
     const all = await B.allCards(mk, {});
-    expect(all.items.map((x) => x.title).sort()).toEqual(['12/11 нойлд наадаг юм', 'Нийлүүлэгчийн бараа']);
-    expect(all.items.every((x) => !('price' in x) && !('cargo' in x))).toBe(true);
-    expect(all.items.find((x) => x.boardName === 'Дэлгүүр А')).toBeTruthy();
-    expect((await B.allCards(mk, { q: 'item.example' })).total).toBe(1);
+    expect(all.columns.flatMap((c) => c.cards).every((x) => !('price' in x) && !('cargo' in x))).toBe(true);
+    expect(await allTitles(mk, 'item.example')).toEqual([[expect.any(String), 'Төлбөр төлсөн', ['12/11 нойлд наадаг юм']]]);
     await expect(B.allCards(pur, {})).rejects.toMatchObject({ status: 403 });
     // үнэ засвар: агуулах / маркетинг түүхэнд ч харахгүй
     await B.updateCard(pur, k, { price: '420ю', title: '12/11 нойлд наадаг юм 2' });
@@ -192,9 +195,12 @@ describe('#229 Бараа татах самбар', () => {
     await B.updateCardImage(sup1, i2.id, 'delete');
     g = await B.getBoard(sup1, sb);
     expect([g.columns[0]!.cards[0]!.cover!.sm, g.columns[0]!.cards[0]!.images]).toEqual([i1.sm, 1]);
-    expect(await B.canSeeImage(sup2, k)).toBe(false);
-    expect(await B.canSeeImage(mk, k)).toBe(true);
-    expect(await B.canSeeImage(sa, k)).toBe(true);
+    expect(await B.canSeeImage(sup2, fk(i1.sm))).toBe(false);
+    expect(await B.canSeeImage(mk, fk(i1.sm))).toBe(false); // баганад сонгогдоогүй
+    await B.setColumnViewers(sa, { columnId: c, userIds: [mk.id] });
+    expect(await B.canSeeImage(mk, fk(i1.sm))).toBe(true);
+    expect(await B.canSeeImage(sa, fk(i1.sm))).toBe(true);
+    await expect(B.setColumnViewers(sup1, { columnId: c, userIds: [] })).rejects.toMatchObject({ status: 403 }); // хүн сонгох — зөвхөн СА
     await expect(B.addCardImage(sup2, k, await png())).rejects.toMatchObject({ status: 403 });
     await expect(B.addCardImage(sup1, k, Buffer.from('not an image'))).rejects.toMatchObject({ status: 400 });
     // нэргүй, зураггүй карт болохгүй
@@ -235,6 +241,7 @@ describe('#229 Бараа татах самбар', () => {
     const ready = await ccol(comp, 'Ирсэн бэлэн бараа', [mk, wh]);
     const secret = (await B.addColumn(sa, { boardId: comp, name: 'Нууц' })).id; // хэнд ч сонгоогүй
     const ks = await card(sa, secret, 'нууц бараа', { price: '9ю' });
+    const ksImg = await B.addCardImage(sa, ks, await png());
     const kr = await card(sa, ready, 'бэлэн бараа');
     const k1 = await card(khuslen, r1, 'судалсан бараа');
     // СА бүгдийг харна, хэнд харагдахыг ч
@@ -253,12 +260,14 @@ describe('#229 Бараа татах самбар', () => {
     await expect(B.addCard(khuslen, { columnId: secret, title: 'x' })).rejects.toMatchObject({ status: 403 });
     await expect(B.columnCards(khuslen, secret, 0)).rejects.toMatchObject({ status: 403 });
     await expect(B.columnViewers(khuslen, r1)).rejects.toMatchObject({ status: 403 });
-    expect(await B.canSeeImage(khuslen, ks)).toBe(false);
+    expect(await B.canSeeImage(khuslen, fk(ksImg.sm))).toBe(false);
     // маркетинг: «Бүх бараа»-д зөвхөн «Ирсэн бэлэн бараа» (+ нийлүүлэгчийнх)
-    const all = await B.allCards(mk, {});
-    expect(all.items.map((x) => x.title)).toEqual(['бэлэн бараа']);
+    expect((await allTitles(mk)).map((x) => [x[1], x[2]])).toEqual([['Ирсэн бэлэн бараа', ['бэлэн бараа']]]);
     await expect(B.cardDetail(mk, k1)).rejects.toMatchObject({ status: 403 });
-    expect(await B.canSeeImage(mk, ks)).toBe(false);
+    expect(await B.canSeeImage(mk, fk(ksImg.sm))).toBe(false);
+    // маркетинг сонгогдсон ч засахгүй, самбарын таб харахгүй — зөвхөн «Бүх бараа»
+    expect((await B.boardsFor(mk)).boards).toEqual([]);
+    await expect(B.updateCard(mk, kr, { title: 'x' })).rejects.toMatchObject({ status: 403 });
     // СА хүн хасахад тэр даруй харагдахгүй
     await B.setColumnViewers(sa, { columnId: r2, userIds: [] });
     expect((await B.getBoard(khuslen, comp)).columns.map((c) => c.name)).toEqual(['Хүслэн өнөөдөр татах']);
@@ -270,5 +279,79 @@ describe('#229 Бараа татах самбар', () => {
     expect(cand.selected).toEqual([khuslen.id]);
     // түүх
     expect(await db.auditLog.count({ where: { action: 'board.column_viewers' } })).toBeGreaterThan(0);
+  });
+
+  it('#229c огноо: үүссэн өдөр хэвээр; «огноо шинэчлэх» баганад орход тухайн өдөр. ⧉ Copy: зурагтай, үнэтэй, огноо өнөөдөр', async () => {
+    const comp = await boardId(sa, 'company');
+    const khuslen = await actor(['PURCHASER'], 'Хүслэн');
+    const today = await ccol(comp, 'Хүслэн өнөөдөр татах', [khuslen, wh]);
+    const ready = await ccol(comp, 'Төлөхөд бэлэн', [khuslen, wh]);
+    const paid = await ccol(comp, 'Төлбөр төлсөн', [pur, wh]);
+    await expect(B.setColumnResetsDate(khuslen, { columnId: paid, on: true })).rejects.toMatchObject({ status: 403 });
+    await B.setColumnResetsDate(sa, { columnId: paid, on: true });
+    expect((await B.getBoard(sa, comp)).columns.map((c) => c.resetsDate)).toEqual([false, false, true]);
+    const k = await card(sa, today, 'Цүнх', { qty: 600, price: '35ю', cargo: '5k', link: 'https://x.example/1', note: 'хар өнгө' });
+    const img = await B.addCardImage(sa, k, await png());
+    const old = new Date('2026-12-01T03:00:00Z');
+    await db.boardCard.update({ where: { id: k }, data: { createdAt: old } }); // тест: 15 хоногийн өмнө үүссэн
+    const dateOf = async (id: number) => new Date((await B.cardDetail(sa, id)).card.date).getTime();
+    expect(await dateOf(k)).toBe(old.getTime());
+    await B.moveCard(khuslen, { cardId: k, columnId: ready, index: 0 });
+    expect(await dateOf(k)).toBe(old.getTime()); // «төлөхөд бэлэн» — огноо хэвээр
+    await B.moveCard(sa, { cardId: k, columnId: paid, index: 0 });
+    expect(Date.now() - (await dateOf(k))).toBeLessThan(60_000); // «төлбөр төлсөн» — өнөөдөр
+    await B.moveCard(sa, { cardId: k, columnId: paid, index: 0 }); // нэг баганад дотроо зөөхөд дахин шинэчлэхгүй
+    expect((await B.cardDetail(sa, k)).history.filter((h) => (h.details as { redated?: boolean }).redated).length).toBe(1);
+
+    // ⧉ Copy: Хүслэн «төлбөр төлсөн»-ийг харахгүй → хуулж чадахгүй; СА хуулна
+    await expect(B.copyCard(khuslen, { cardId: k, columnId: today })).rejects.toMatchObject({ status: 403 });
+    const c = await B.copyCard(sa, { cardId: k, columnId: today });
+    const copy = await db.boardCard.findUniqueOrThrow({ where: { id: c.id }, include: { images: true } });
+    expect([copy.columnId, copy.title, copy.qty, copy.link, copy.note, copy.price, copy.cargo, copy.receiptId, copy.datedAt]).toEqual([today, 'Цүнх', 600, 'https://x.example/1', 'хар өнгө', '35ю', '5k', null, null]);
+    expect(Date.now() - copy.createdAt.getTime()).toBeLessThan(60_000);
+    expect(copy.images.map((i) => i.fileKey)).toEqual([fk(img.sm)]);
+    // зураг нэг файл ч Хүслэн хуулбараар нь харна (эх карт нь түүнд харагдахгүй баганад)
+    expect(await B.canSeeImage(khuslen, fk(img.sm))).toBe(true);
+    expect((await B.getBoard(khuslen, comp)).columns[0]!.cards.map((x) => x.title)).toEqual(['Цүнх']);
+    // хуулбарын зургийг хасахад эх картынх хэвээр
+    const ci = await db.boardCardImage.findFirstOrThrow({ where: { cardId: c.id } });
+    await B.updateCardImage(sa, ci.id, 'delete');
+    expect((await B.getBoard(sa, comp)).columns[2]!.cards[0]!.images).toBe(1);
+    // үнэ харах эрхгүй (агуулах) хуулахад үнэ, карго хуулагдахгүй
+    const c2 = await B.copyCard(wh, { cardId: k, columnId: today });
+    expect((await db.boardCard.findUniqueOrThrow({ where: { id: c2.id } })).price).toBe('');
+    // өөр самбар руу хуулахгүй; харагдахгүй баганад хуулахгүй
+    const sb = await boardId(sa, 'shop', 'Дэлгүүр А');
+    const sc = await col(sa, sb, 'Х');
+    await expect(B.copyCard(sa, { cardId: k, columnId: sc })).rejects.toMatchObject({ status: 400 });
+    await expect(B.copyCard(khuslen, { cardId: c.id, columnId: paid })).rejects.toMatchObject({ status: 403 });
+    expect(await db.auditLog.count({ where: { action: 'board.card_copied' } })).toBe(2);
+  });
+
+  it('#229c нийлүүлэгчийн багана: СА сонгосон хүнд л (харах төдий); маркетинг «Бүх бараа»-д багана тус бүрээр, холилдохгүй', async () => {
+    const comp = await boardId(sa, 'company');
+    const mine = await ccol(comp, 'Агуулахад ирсэн', [mk]);
+    await card(sa, mine, 'миний бараа');
+    const sb = await boardId(sup1, 'shop');
+    const s1 = await col(sup1, sb, 'Захиалсан');
+    const s2 = await col(sup1, sb, 'Агуулахад ирсэн');
+    await card(sup1, s1, 'захиалсан бараа');
+    const ks = await card(sup1, s2, 'Батын ирсэн бараа', { price: '7ю' });
+    // сонгоогүй үед агуулах, маркетинг нийлүүлэгчийн баганыг харахгүй
+    expect((await allTitles(mk)).map((x) => x[1])).toEqual(['Агуулахад ирсэн']);
+    await expect(B.getBoard(wh, sb)).rejects.toMatchObject({ status: 403 });
+    await B.setColumnViewers(sa, { columnId: s2, userIds: [mk.id, wh.id] });
+    expect(await allTitles(mk)).toEqual([[expect.any(String), 'Агуулахад ирсэн', ['миний бараа']], ['Дэлгүүр А', 'Агуулахад ирсэн', ['Батын ирсэн бараа']]]);
+    // агуулах: зөвхөн тэр багана, засахгүй, үнэгүй
+    const w = await B.getBoard(wh, sb);
+    expect([w.columns.map((c) => c.name), w.rights.edit, w.rights.price]).toEqual([['Агуулахад ирсэн'], false, false]);
+    expect('price' in w.columns[0]!.cards[0]!).toBe(false);
+    await expect(B.updateCard(wh, ks, { title: 'x' })).rejects.toMatchObject({ status: 403 });
+    // СА: «Бүх бараа»-д хэн нэгэнд сонгогдсон баганууд
+    expect((await allTitles(sa)).map((x) => [x[0], x[1]])).toEqual([[expect.any(String), 'Агуулахад ирсэн'], ['Дэлгүүр А', 'Агуулахад ирсэн']]);
+    await expect(B.allCards(wh, {})).rejects.toMatchObject({ status: 403 });
+    // нийлүүлэгч өөрийн самбарыг бүтнээр, бусад нийлүүлэгч огт харахгүй
+    expect((await B.getBoard(sup1, sb)).columns.length).toBe(2);
+    await expect(B.getBoard(sup2, sb)).rejects.toMatchObject({ status: 403 });
   });
 });

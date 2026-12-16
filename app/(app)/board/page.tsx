@@ -9,7 +9,8 @@ export default async function BoardPage() {
   await requirePage('board');
   return (
     <>
-      <PageHeader title="🗂 Бараа татах самбар" subtitle="Багана, карт — хулганаар чирж зөөнө. Зураг хуулаад Ctrl+V." />
+      {/* Гар утсанд: дээд мөрөнд нэр нь байгаа тул баннергүй — самбар дэлгэцийг дүүргэнэ (2 багана, 4-5 карт) */}
+      <div className="max-sm:hidden"><PageHeader title="🗂 Бараа татах самбар" subtitle="Багана, карт — хулганаар чирж зөөнө. Зураг хуулаад Ctrl+V." /></div>
       <BoardClient />
     </>
   );

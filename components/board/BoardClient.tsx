@@ -14,7 +14,7 @@ import { api, ApiError } from '@/components/ui/api';
 import { ubDateTime } from '@/lib/format';
 import { CardDialog } from './CardDialog';
 import { AllCards } from './AllCards';
-import { imagesFrom, uploadImage, type BoardData, type BoardInfo, type CardSummary, type Column } from './types';
+import { imagesFrom, ubDay, uploadImage, type BoardData, type BoardInfo, type CardSummary, type Column } from './types';
 
 const msg = (e: unknown) => (e instanceof ApiError ? e.message : e instanceof Error ? e.message : 'Алдаа гарлаа');
 const cid = (id: number) => `c${id}`;
@@ -51,7 +51,14 @@ export function BoardClient() {
   return (
     <div className="full-bleed flex min-w-0 flex-col gap-3" data-board-page>
       {tabs ? (
-        <div className="flex min-w-0 flex-wrap gap-1 rounded-[12px] bg-surface2 p-1" data-board-tabs>
+        <select value={String(sel)} onChange={(e) => choose(e.target.value === 'all' ? 'all' : Number(e.target.value))} aria-label="Самбар" data-board-select
+          className="h-10 w-full min-w-0 rounded-[10px] border border-line bg-surface px-2 text-[13.5px] font-bold sm:hidden">
+          {boards.map((b) => <option key={b.id} value={b.id}>{b.kind === 'company' ? '🏢' : '🏪'} {b.name}</option>)}
+          {allView ? <option value="all">🌐 Бүх бараа</option> : null}
+        </select>
+      ) : null}
+      {tabs ? (
+        <div className="flex min-w-0 flex-wrap gap-1 rounded-[12px] bg-surface2 p-1 max-sm:hidden" data-board-tabs>
           {boards.map((b) => (
             <button key={b.id} type="button" onClick={() => choose(b.id)} data-board-tab={b.kind}
               className={clsx('min-h-9 min-w-0 max-w-full rounded-[10px] px-3 py-1.5 text-left text-[13px] font-bold [overflow-wrap:anywhere]', sel === b.id ? 'bg-surface text-ink shadow-card' : 'text-muted')}>
@@ -72,6 +79,8 @@ function BoardView({ boardId }: { boardId: number }) {
   const [open, setOpen] = useState<number | null>(null);
   const [archive, setArchive] = useState(false);
   const [viewers, setViewers] = useState<Column | null>(null);
+  const [copy, setCopy] = useState<CardSummary | null>(null);
+  const [info, setInfo] = useState<string | null>(null);
   const [active, setActive] = useState<{ type: 'card'; card: CardSummary } | { type: 'column'; col: Column } | null>(null);
   const [composer, setComposer] = useState<{ columnId: number; files: File[] } | null>(null);
   const hovered = useRef<number | null>(null);
@@ -191,18 +200,19 @@ function BoardView({ boardId }: { boardId: number }) {
   const colEdit = d.rights.columns;
   return (
     <>
-      <div className="flex flex-wrap items-center gap-2 text-[12.5px] text-muted">
-        <span className="min-w-0 flex-1">{edit ? '🖱 Картыг чирж зөөнө · 📋 Зураг хуулаад самбар дээр Ctrl+V → шинэ карт' : '👁 Зөвхөн харах'}{d.rights.receipt ? ' · 📥 Картыг нээгээд «Агуулахын орлого»' : ''}</span>
+      <div className="flex flex-wrap items-center gap-2 text-[12.5px] text-muted max-sm:-my-1.5 max-sm:justify-end">
+        <span className="min-w-0 flex-1 max-sm:hidden">{edit ? '🖱 Картыг чирж зөөнө · 📋 Зураг хуулаад самбар дээр Ctrl+V → шинэ карт' : '👁 Зөвхөн харах'}{d.rights.receipt ? ' · 📥 Картыг нээгээд «Агуулахын орлого»' : ''}</span>
         <Button size="sm" variant="ghost" data-board-archive onClick={() => setArchive(true)}>🗄 Архив</Button>
       </div>
       {err ? <Notice>{err}</Notice> : null}
+      {info ? <Notice tone="ok">{info}</Notice> : null}
       <DndContext sensors={sensors} collisionDetection={collision} onDragStart={onStart} onDragOver={onOver} onDragEnd={onEnd}
         onDragCancel={() => { dragging.current = false; setActive(null); if (snapshot.current) setD({ ...d, columns: snapshot.current }); }}>
-        <div className="-mx-[max(16px,env(safe-area-inset-left))] overflow-x-auto px-[max(16px,env(safe-area-inset-left))] pb-3 lg:-mx-7 lg:px-7" data-board>
-          <div className="flex items-start gap-3">
+        <div className="-mx-[max(16px,env(safe-area-inset-left))] overflow-x-auto scroll-px-[max(16px,env(safe-area-inset-left))] px-[max(16px,env(safe-area-inset-left))] pb-3 max-sm:snap-x max-sm:snap-mandatory lg:-mx-7 lg:px-7" data-board>
+          <div className="flex items-start gap-2 sm:gap-3">
             <SortableContext items={d.columns.map((c) => cid(c.id))} strategy={horizontalListSortingStrategy}>
               {d.columns.map((c) => (
-                <ColumnView key={c.id} col={c} edit={edit} colEdit={colEdit} price={d.rights.price} onViewers={() => setViewers(c)}
+                <ColumnView key={c.id} col={c} edit={edit} colEdit={colEdit} price={d.rights.price} onViewers={() => setViewers(c)} onCopy={edit ? setCopy : undefined}
                   onHover={() => { hovered.current = c.id; }} onOpen={setOpen} onMore={() => void loadMore(c)}
                   composer={composer?.columnId === c.id ? composer : null}
                   onComposer={(v) => setComposer(v ? { columnId: c.id, files: v.files } : null)}
@@ -219,14 +229,15 @@ function BoardView({ boardId }: { boardId: number }) {
         </DragOverlay>
       </DndContext>
       {open !== null ? <CardDialog cardId={open} columns={d.columns.map((c) => ({ id: c.id, name: c.name }))} onClose={() => setOpen(null)} onChanged={() => void load()} /> : null}
+      {copy ? <CopyDialog card={copy} columns={d.columns} onClose={() => setCopy(null)} onDone={(name) => { setCopy(null); setInfo(`⧉ Хууллаа → «${name}»`); setTimeout(() => setInfo(null), 4000); void load(); }} /> : null}
       {viewers ? <ViewersDialog col={viewers} onClose={() => setViewers(null)} onSaved={() => { setViewers(null); void load(); }} /> : null}
       {archive ? <ArchiveDialog boardId={d.id} edit={edit} price={d.rights.price} onClose={() => setArchive(false)} onChanged={() => void load()} onOpen={(id) => { setArchive(false); setOpen(id); }} /> : null}
     </>
   );
 }
 
-function ColumnView({ col, edit, colEdit, price, onViewers, onHover, onOpen, onMore, composer, onComposer, onCreated, call, setErr }: {
-  col: Column; edit: boolean; colEdit: boolean; price: boolean; onViewers: () => void; onHover: () => void; onOpen: (id: number) => void; onMore: () => void;
+function ColumnView({ col, edit, colEdit, price, onViewers, onCopy, onHover, onOpen, onMore, composer, onComposer, onCreated, call, setErr }: {
+  col: Column; edit: boolean; colEdit: boolean; price: boolean; onViewers: () => void; onCopy?: (k: CardSummary) => void; onHover: () => void; onOpen: (id: number) => void; onMore: () => void;
   composer: { files: File[] } | null; onComposer: (v: { files: File[] } | null) => void; onCreated: () => void;
   call: (fn: () => Promise<unknown>) => Promise<void>; setErr: (s: string | null) => void;
 }) {
@@ -243,16 +254,17 @@ function ColumnView({ col, edit, colEdit, price, onViewers, onHover, onOpen, onM
   };
   return (
     <section ref={s.setNodeRef} style={style} onMouseEnter={onHover} data-board-column={col.id}
-      className={clsx('flex max-h-[calc(100dvh-210px)] min-h-[120px] w-[272px] shrink-0 flex-col rounded-[14px] border border-line bg-surface2', s.isDragging && 'opacity-40')}>
-      <header className={clsx('flex items-start gap-1 px-3 pb-1 pt-2.5', colEdit && 'cursor-grab active:cursor-grabbing')} {...(colEdit ? { ...s.attributes, ...s.listeners } : {})}>
+      className={clsx('flex max-h-[calc(100dvh-210px)] min-h-[120px] w-[calc((100vw-40px)/2)] max-sm:max-h-[calc(100dvh-175px)] shrink-0 snap-start flex-col sm:w-[272px] rounded-[14px] border border-line bg-surface2', s.isDragging && 'opacity-40')}>
+      <header className={clsx('flex items-start gap-1 px-2 pb-1 pt-2 sm:px-3 sm:pt-2.5', colEdit && 'cursor-grab active:cursor-grabbing')} {...(colEdit ? { ...s.attributes, ...s.listeners } : {})}>
         {rename !== null ? (
           <input autoFocus value={rename} onChange={(e) => setRename(e.target.value)} onBlur={() => void saveName()}
             onKeyDown={(e) => { if (e.key === 'Enter') (e.target as HTMLInputElement).blur(); if (e.key === 'Escape') setRename(null); }}
             onPointerDown={(e) => e.stopPropagation()} aria-label="Баганын нэр" data-column-rename
             className="h-8 min-w-0 flex-1 rounded-lg border border-accent bg-surface px-2 text-[13.5px] font-bold" />
         ) : (
-          <h3 className="min-w-0 flex-1 whitespace-pre-wrap py-1 text-[13.5px] font-bold [overflow-wrap:anywhere]" onDoubleClick={() => colEdit && setRename(col.name)}>{col.name}</h3>
+          <h3 className="min-w-0 flex-1 whitespace-pre-wrap py-1 text-[12.5px] font-bold [overflow-wrap:anywhere] sm:text-[13.5px]" onDoubleClick={() => colEdit && setRename(col.name)}>{col.name}</h3>
         )}
+        {col.resetsDate ? <span className="shrink-0 py-1 text-[12px]" title="Энэ баганад орохоор картын огноо тухайн өдрөөр шинэчлэгдэнэ" data-column-resets>📅</span> : null}
         <span className="shrink-0 py-1 text-[12px] font-semibold text-muted tabular-nums" data-column-total>{col.total}</span>
         {colEdit ? <ColumnMenu col={col} onRename={() => setRename(col.name)} onViewers={col.viewers ? onViewers : undefined} call={call} setErr={setErr} /> : null}
       </header>
@@ -262,9 +274,9 @@ function ColumnView({ col, edit, colEdit, price, onViewers, onHover, onOpen, onM
           {col.viewers.length ? `👁 ${col.viewers.map((v) => v.name).join(', ')}` : '🔒 Зөвхөн та харна — хүн сонгох'}
         </button>
       ) : null}
-      <div className="flex min-h-[8px] flex-1 flex-col gap-2 overflow-y-auto px-2 pb-1" onScroll={onScroll} data-column-cards>
+      <div className="flex min-h-[8px] flex-1 flex-col gap-1.5 overflow-y-auto px-1.5 pb-1 sm:gap-2 sm:px-2" onScroll={onScroll} data-column-cards>
         <SortableContext items={col.cards.map((k) => kid(k.id))} strategy={verticalListSortingStrategy}>
-          {col.cards.map((k) => <CardItem key={k.id} card={k} edit={edit} price={price} onOpen={() => onOpen(k.id)} />)}
+          {col.cards.map((k) => <CardItem key={k.id} card={k} edit={edit} price={price} onOpen={() => onOpen(k.id)} onCopy={onCopy ? () => onCopy(k) : undefined} />)}
         </SortableContext>
         {col.cards.length < col.total ? <button type="button" onClick={onMore} className="py-2 text-[12.5px] font-semibold text-muted">… дахиад {col.total - col.cards.length}</button> : null}
       </div>
@@ -279,8 +291,12 @@ function ColumnMenu({ col, onRename, onViewers, call, setErr }: { col: Column; o
     <div className="relative shrink-0" onPointerDown={(e) => e.stopPropagation()}>
       <button type="button" aria-label="Баганын цэс" data-column-menu onClick={() => setOpen((v) => !v)} className="grid h-8 w-8 place-items-center rounded-lg text-muted hover:bg-surface">⋯</button>
       {open ? (
-        <div className="absolute right-0 top-9 z-20 flex w-48 flex-col rounded-xl border border-line bg-surface p-1 text-[13px] shadow-pop" onMouseLeave={() => setOpen(false)}>
+        <div className="absolute right-0 top-9 z-20 flex w-56 flex-col rounded-xl border border-line bg-surface p-1 text-[13px] shadow-pop" onMouseLeave={() => setOpen(false)}>
           <button type="button" className="rounded-lg px-3 py-2 text-left hover:bg-surface2" onClick={() => { setOpen(false); onRename(); }}>✏️ Нэр солих</button>
+          <button type="button" data-column-resets-toggle className="rounded-lg px-3 py-2 text-left hover:bg-surface2" onClick={() => {
+            setOpen(false);
+            void call(() => api('/api/board/columns', { method: 'POST', json: { action: 'resetsDate', columnId: col.id, on: !col.resetsDate } }));
+          }}>{col.resetsDate ? '📅 Огноо шинэчлэхээ болих' : '📅 Орохоор огноо шинэчлэгдэнэ'}</button>
           {onViewers ? <button type="button" data-column-viewers-menu className="rounded-lg px-3 py-2 text-left hover:bg-surface2" onClick={() => { setOpen(false); onViewers(); }}>👁 Хэнд харагдах</button> : null}
           <button type="button" data-column-remove className="rounded-lg px-3 py-2 text-left text-bad-ink hover:bg-bad-soft" onClick={() => {
             setOpen(false);
@@ -293,24 +309,34 @@ function ColumnMenu({ col, onRename, onViewers, call, setErr }: { col: Column; o
   );
 }
 
-function CardItem({ card, edit, price, onOpen }: { card: CardSummary; edit: boolean; price: boolean; onOpen: () => void }) {
+function CardItem({ card, edit, price, onOpen, onCopy }: { card: CardSummary; edit: boolean; price: boolean; onOpen: () => void; onCopy?: () => void }) {
   const s = useSortable({ id: kid(card.id), data: { type: 'card' }, disabled: !edit });
   return (
     <div ref={s.setNodeRef} style={{ transform: CSS.Translate.toString(s.transform), transition: s.transition }} {...s.attributes} {...s.listeners}
       onClick={() => { if (Date.now() - lastDrag > 250) onOpen(); }} data-board-card={card.id} className={clsx('cursor-pointer touch-manipulation', s.isDragging && 'opacity-30')}>
-      <CardFace card={card} price={price} />
+      <CardFace card={card} price={price} onCopy={onCopy} />
     </div>
   );
 }
 
-export function CardFace({ card, price }: { card: CardSummary; price: boolean }) {
+/** Карт: огноо (тод), зураг (Trello шиг дунд хэмжээ, бүтэн харагдана), нэр, тэмдгүүд, «⧉ Copy» */
+export function CardFace({ card, price, onCopy }: { card: CardSummary; price: boolean; onCopy?: () => void }) {
+  const stop = (e: React.SyntheticEvent) => e.stopPropagation();
   return (
     <article className="overflow-hidden rounded-[12px] border border-line bg-surface shadow-card hover:border-accent/60">
       {/* eslint-disable-next-line @next/next/no-img-element */}
-      {card.cover ? <img src={card.cover.sm} alt="" loading="lazy" draggable={false} className="block max-h-[280px] w-full bg-surface2 object-cover" style={{ aspectRatio: `${card.cover.w} / ${card.cover.h}` }} /> : null}
-      <div className="flex flex-col gap-1.5 px-2.5 py-2">
-        {card.title ? <p className="whitespace-pre-wrap text-[13px] leading-snug [overflow-wrap:anywhere]">{card.title}</p> : null}
-        <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-[11.5px] font-semibold text-muted">
+      {card.cover ? <img src={card.cover.sm} alt="" loading="lazy" draggable={false} data-card-cover className="block max-h-[64px] w-full bg-surface2 object-contain sm:max-h-[150px]" style={{ aspectRatio: `${card.cover.w} / ${card.cover.h}` }} /> : null}
+      <div className="flex flex-col gap-1 px-2 py-1.5 sm:gap-1.5 sm:px-2.5 sm:py-2">
+        <div className="flex flex-wrap items-center gap-1">
+          <span className="rounded-md bg-surface2 px-1.5 py-0.5 text-[11px] font-extrabold tabular-nums text-ink sm:text-[12px]" data-card-date><span className="max-sm:hidden">📅 </span>{ubDay(card.date)}</span>
+          {onCopy ? (
+            <button type="button" data-card-copy title="Өөр баганад хуулах" onPointerDown={stop} onTouchStart={stop} onKeyDown={stop}
+              onClick={(e) => { e.stopPropagation(); onCopy(); }}
+              className="ml-auto rounded-md border border-line px-1.5 py-0.5 text-[11px] font-bold text-muted hover:bg-surface2 hover:text-ink">⧉ Copy</button>
+          ) : null}
+        </div>
+        {card.title ? <p className="whitespace-pre-wrap text-[12px] leading-snug [overflow-wrap:anywhere] max-sm:line-clamp-2 sm:text-[13px]">{card.title}</p> : null}
+        {card.isNew || card.qty !== null || (price && (card.price || card.cargo)) || card.receipt || card.images > 1 || card.comments || card.hasNote || card.link ? <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] font-semibold text-muted sm:text-[11.5px]">
           {card.isNew ? <span className="rounded-md bg-accent px-1.5 py-0.5 text-on-accent">ШИНЭ БАРАА</span> : null}
           {card.qty !== null ? <span className="tabular-nums">× {card.qty}</span> : null}
           {price && card.price ? <span className="min-w-0 text-ink [overflow-wrap:anywhere]" data-card-price>¥ {card.price}</span> : null}
@@ -320,10 +346,34 @@ export function CardFace({ card, price }: { card: CardSummary; price: boolean })
           {card.comments ? <span>💬 {card.comments}</span> : null}
           {card.hasNote ? <span title="Тайлбартай">📝</span> : null}
           {card.link ? <span title="Линктэй">🔗</span> : null}
-          {card.boardName ? <span className="[overflow-wrap:anywhere]">· {card.boardName}{card.columnName ? ` / ${card.columnName}` : ''}</span> : null}
-        </div>
+        </div> : null}
       </div>
     </article>
+  );
+}
+
+/** «⧉ Copy»: багана сонгоход тэр баганын доод талд шинэ карт (нэр, тоо, линк, тайлбар, үнэ, зураг), огноо өнөөдөр */
+function CopyDialog({ card, columns, onClose, onDone }: { card: CardSummary; columns: Column[]; onClose: () => void; onDone: (name: string) => void }) {
+  const [busy, setBusy] = useState<number | null>(null);
+  const [err, setErr] = useState<string | null>(null);
+  const go = async (c: Column) => {
+    setBusy(c.id); setErr(null);
+    try { await api('/api/board/cards', { method: 'POST', json: { action: 'copy', cardId: card.id, columnId: c.id } }); onDone(c.name); } catch (e) { setErr(msg(e)); setBusy(null); }
+  };
+  return (
+    <Modal open onClose={onClose} title="⧉ Хаана хуулах вэ?" subtitle={card.title ? `«${card.title.length > 80 ? card.title.slice(0, 80) + '…' : card.title}»` : 'Зурагтай карт'}>
+      <div className="flex flex-col gap-1.5 p-4" data-copy-dialog>
+        {err ? <Notice>{err}</Notice> : null}
+        {columns.map((c) => (
+          <button key={c.id} type="button" disabled={busy !== null} onClick={() => void go(c)} data-copy-to={c.id}
+            className="flex min-h-11 items-center gap-2 rounded-[10px] border border-line bg-surface px-3 py-2 text-left text-[13.5px] font-bold hover:border-accent hover:bg-surface2 disabled:opacity-60">
+            <span className="min-w-0 flex-1 [overflow-wrap:anywhere]">{c.name}</span>
+            {c.id === card.columnId ? <span className="shrink-0 text-[11.5px] font-semibold text-muted">одоо энд</span> : null}
+            {busy === c.id ? <span className="shrink-0 text-[12px] text-muted">…</span> : null}
+          </button>
+        ))}
+      </div>
+    </Modal>
   );
 }
 
@@ -380,9 +430,9 @@ function AddColumn({ boardId, call }: { boardId: number; call: (fn: () => Promis
     await call(() => api('/api/board/columns', { method: 'POST', json: { action: 'add', boardId, name: n } }));
     setName('');
   };
-  if (name === null) return <button type="button" data-column-add onClick={() => setName('')} className="flex h-11 w-[272px] shrink-0 items-center gap-2 rounded-[14px] border border-dashed border-line bg-surface2/60 px-3 text-[13.5px] font-bold text-muted hover:bg-surface2">＋ Багана нэмэх</button>;
+  if (name === null) return <button type="button" data-column-add onClick={() => setName('')} className="flex h-11 w-[calc((100vw-40px)/2)] shrink-0 snap-start items-center sm:w-[272px] gap-2 rounded-[14px] border border-dashed border-line bg-surface2/60 px-3 text-[13.5px] font-bold text-muted hover:bg-surface2">＋ Багана нэмэх</button>;
   return (
-    <div className="flex w-[272px] shrink-0 flex-col gap-2 rounded-[14px] border border-line bg-surface2 p-2" data-column-add-form>
+    <div className="flex w-[calc((100vw-40px)/2)] shrink-0 snap-start flex-col gap-2 rounded-[14px] border border-line bg-surface2 p-2 sm:w-[272px]" data-column-add-form>
       <input autoFocus value={name} onChange={(e) => setName(e.target.value)} maxLength={120} placeholder="Баганын нэр…" aria-label="Баганын нэр"
         onKeyDown={(e) => { if (e.key === 'Enter') void add(); if (e.key === 'Escape') setName(null); }}
         className="h-10 rounded-[10px] border border-accent bg-surface px-2.5 text-[13.5px]" />
@@ -450,7 +500,7 @@ function ViewersDialog({ col, onClose, onSaved }: { col: Column; onClose: () => 
   const list = (d?.users ?? []).filter((u) => !q.trim() || u.name.toLowerCase().includes(q.trim().toLowerCase()));
   const toggle = (id: string) => setSel((p) => { const n = new Set(p); if (n.has(id)) n.delete(id); else n.add(id); return n; });
   return (
-    <Modal open onClose={onClose} title={`👁 «${col.name}» хэнд харагдах`} subtitle="Сонгосон хүмүүс энэ баганыг харж, карт нэмж, засна. Та (Супер админ) үргэлж харна."
+    <Modal open onClose={onClose} title={`👁 «${col.name}» хэнд харагдах`} subtitle="Сонгосон хүмүүст энэ багана харагдана (компанийн самбарт карт нэмж, засна). Маркетингийнхан «🌐 Бүх бараа»-д багана тус бүрээр харна. Та (Супер админ) үргэлж харна."
       footer={<div className="flex gap-2"><Button variant="primary" loading={busy} disabled={!d} onClick={() => void save()} data-viewers-save>Хадгалах ({sel.size})</Button><Button variant="ghost" onClick={onClose}>Болих</Button></div>}>
       <div className="flex flex-col gap-2 p-4" data-viewers-dialog>
         {err ? <Notice>{err}</Notice> : null}

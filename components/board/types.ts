@@ -3,13 +3,17 @@ export interface Rights { view: boolean; edit: boolean; price: boolean; receipt:
 export interface CardSummary {
   id: number; columnId: number; title: string; qty: number | null; link: string; isNew: boolean; hasNote: boolean;
   createdAt: string; createdByName: string;
+  /** #229c: картын огноо (шинэчлэгддэг баганад орход өөрчлөгдөнө) */
+  date: string;
   cover: { sm: string; md: string; w: number; h: number } | null;
   images: number; comments: number;
   receipt: { id: number; qty: number | null; at: string | null; by: string | null } | null;
   price?: string; cargo?: string;
   boardName?: string; columnName?: string;
 }
-export interface Column { id: number; name: string; total: number; cards: CardSummary[]; viewers?: { id: string; name: string }[] }
+export interface Column { id: number; name: string; total: number; cards: CardSummary[]; resetsDate?: boolean; viewers?: { id: string; name: string }[] }
+/** «🌐 Бүх бараа»: сонгогдсон багана бүр тусдаа */
+export interface AllColumn { id: number; name: string; boardName: string; company: boolean; total: number; cards: CardSummary[] }
 export interface BoardData { id: number; rev: number; rights: Rights; company: boolean; columns: Column[] }
 export interface BoardInfo { id: number; name: string; kind: 'company' | 'shop'; edit: boolean }
 
@@ -34,3 +38,9 @@ export async function uploadImage(cardId: number, file: File) {
 }
 
 export const isHttp = (s: string) => /^https?:\/\//i.test(s.trim());
+
+/** Улаанбаатарын цагаар он.сар.өдөр: 2026.12.16 */
+export function ubDay(s: string | Date): string {
+  const p = Object.fromEntries(new Intl.DateTimeFormat('en-GB', { timeZone: 'Asia/Ulaanbaatar', year: 'numeric', month: '2-digit', day: '2-digit' }).formatToParts(new Date(s)).map((x) => [x.type, x.value]));
+  return `${p.year}.${p.month}.${p.day}`;
+}
