@@ -23,10 +23,15 @@ import { addDays } from './delivery/core';
  *  • #231 (эзэн): кампанит бүрийн өдрийн БОДИТ зарцуулалт (insights) — анх 30 хоногоор нөхөж, дараа нь 15 минут тутам сүүлийн 3 өдрийг шинэчилнэ.
  *    Өдөр нь ad account-ын цагийн бүсээр (Meta-гийн өдөр). Ашиг: зардал = зарцуулсан $ × ханш, зорилт = зарцуулсан $.
  *    Нийт дүн, account-аар — Супер админ / Админ / Ахлах маркетинг; энгийн маркетинг зөвхөн өөрийн хариуцсан барааных.
+ *  • #232 (эзэн): кампанит-ын нэрний ЭХНИЙ үг = маркетингийн ажилтны товчлол («DAV - гутлын үдээс 0124» → dav; том/жижиг үсэг ялгахгүй).
+ *    Товчлол → ажилтан (Супер админ / Ахлах маркетинг). Ажилтан бүрийн үнэлгээ: хийсэн бүүст, маргааш нь тогтсон, одоо хүртэл Active,
+ *    зарцуулсан $, захиалга (барааны захиалгыг тэр өдрийн зарцуулалтын харьцаагаар хуваана), зорилт хангасан — ЦАЛИНД НӨЛӨӨЛӨХГҮЙ.
+ *    Нэг бараа 2+ ad account-д Active бол (давхар AD) — бараан дээр нь жижиг тэмдэг, кампанит бүр дээр «AD1 дээр бас бүүст бий».
  */
 const KEY_CFG = 'metaAds.config';
 const KEY_TOKEN = 'metaAds.token';
 const KEY_STATUS = 'metaAds.status';
+const KEY_TAGS = 'metaAds.tags';
 const INTERVAL_MS = 5 * 60_000;
 const STALE_MS = 20 * 60_000;
 const SPEND_MS = 15 * 60_000;
@@ -149,7 +154,7 @@ const q = (path: string, params: Record<string, string>) => {
 };
 
 interface RawAdset { effective_status?: string; daily_budget?: string; lifetime_budget?: string; start_time?: string; end_time?: string; ads?: { data?: { effective_status?: string }[] } }
-interface RawCampaign { id: string; name?: string; effective_status?: string; daily_budget?: string; lifetime_budget?: string; start_time?: string; stop_time?: string; adsets?: { data?: RawAdset[] } }
+interface RawCampaign { id: string; name?: string; created_time?: string; effective_status?: string; daily_budget?: string; lifetime_budget?: string; start_time?: string; stop_time?: string; adsets?: { data?: RawAdset[] } }
 
 /** Өдрийн төсөв (цент): өдрийн төсөв, эсвэл нийт төсөв ÷ хоног */
 function perDay(daily?: string, life?: string, start?: string, end?: string): number | null {
@@ -190,7 +195,7 @@ async function fetchAccount(acc: MetaAccount, token: string) {
   const info = await graphGet(q(acc.id, { fields: 'name,currency,account_status,timezone_name' }), token) as { name?: string; currency?: string; timezone_name?: string };
   const out: RawCampaign[] = [];
   let url: string | null = q(`${acc.id}/campaigns`, {
-    fields: 'id,name,effective_status,daily_budget,lifetime_budget,start_time,stop_time,adsets.limit(100){effective_status,daily_budget,lifetime_budget,start_time,end_time,ads.limit(50){effective_status}}',
+    fields: 'id,name,created_time,effective_status,daily_budget,lifetime_budget,start_time,stop_time,adsets.limit(100){effective_status,daily_budget,lifetime_budget,start_time,end_time,ads.limit(50){effective_status}}',
     effective_status: '["ACTIVE"]', limit: '50',
   });
   for (let i = 0; url && i < 50; i++) {
@@ -273,10 +278,11 @@ export async function syncMetaAds(opts: { force?: boolean } = {}): Promise<{ ran
           const m = matchCode(name, idx);
           seen.push(String(c.id));
           await tx.$executeRaw`
-            INSERT INTO "MetaAdCampaign" (id, "accountId", "adNumber", name, status, active, "dailyCents", "productId", "matchNote", "seenAt", "updatedAt")
-            VALUES (${String(c.id)}, ${acc.id}, ${acc.ad}, ${name}, ${s.active ? 'ACTIVE' : s.reason}, ${s.active}, ${s.cents}, ${m.productId}, ${m.note}, ${now}, ${now})
+            INSERT INTO "MetaAdCampaign" (id, "accountId", "adNumber", name, status, active, "dailyCents", "productId", "matchNote", "createdTime", "seenAt", "updatedAt")
+            VALUES (${String(c.id)}, ${acc.id}, ${acc.ad}, ${name}, ${s.active ? 'ACTIVE' : s.reason}, ${s.active}, ${s.cents}, ${m.productId}, ${m.note}, ${metaTime(c.created_time)}, ${now}, ${now})
             ON CONFLICT (id) DO UPDATE SET "accountId" = EXCLUDED."accountId", "adNumber" = EXCLUDED."adNumber", name = EXCLUDED.name, status = EXCLUDED.status,
               active = EXCLUDED.active, "dailyCents" = EXCLUDED."dailyCents", "productId" = EXCLUDED."productId", "matchNote" = EXCLUDED."matchNote",
+              "createdTime" = COALESCE(EXCLUDED."createdTime", "MetaAdCampaign"."createdTime"),
               "seenAt" = EXCLUDED."seenAt", "updatedAt" = EXCLUDED."updatedAt"`;
           // #231: тэр өдрийн хамгийн их өдрийн төсөв (өнгөрсөн өдрийн «төсөв vs зарцуулсан»-д)
           if (s.active && s.cents !== null) {
@@ -342,7 +348,42 @@ async function syncSpend(fetched: { acc: MetaAccount; tz: string }[], token: str
       if (e instanceof MetaError && e.fatal) break;
     }
   }
+  await fillCreated(fetched.map((f) => f.acc.id), token).catch((e) => console.error('[meta-ads created]', (e as Error).message));
   return { spendAt: now.toISOString(), spendError: errors.length ? errors.join('; ') : null, spendFull: [...full] };
+}
+
+/** Meta-гийн цаг («2026-12-17T10:03:11+0800») → Date */
+function metaTime(v: unknown): Date | null {
+  if (typeof v !== 'string' || !v) return null;
+  const t = Date.parse(v.replace(/([+-]\d{2})(\d{2})$/, '$1:$2'));
+  return Number.isNaN(t) ? null : new Date(t);
+}
+/**
+ * #232: үүссэн цаг нь тодорхойгүй кампанит (зарцуулалтаар л мэдэгдсэн, унтарсан) — `?ids=` (50-аар) уншина.
+ * Устгагдсан зэргээр уншигдахгүй бол анх зарцуулсан өдрөөр (ойролцоо).
+ */
+async function fillCreated(accounts: string[], token: string) {
+  if (!accounts.length) return;
+  const miss = await db.metaAdCampaign.findMany({ where: { createdTime: null, accountId: { in: accounts } }, select: { id: true }, take: 500 });
+  const set = async (id: string, d: Date | null) => {
+    if (d) { await db.metaAdCampaign.update({ where: { id }, data: { createdTime: d } }); return; }
+    const first = await db.metaSpendDay.findFirst({ where: { campaignId: id }, orderBy: { day: 'asc' }, select: { day: true } });
+    await db.metaAdCampaign.update({ where: { id }, data: { createdTime: first ? new Date(`${ymdOf(first.day)}T00:00:00+08:00`) : new Date() } });
+  };
+  for (let i = 0; i < miss.length; i += 50) {
+    const ids = miss.slice(i, i + 50).map((x) => x.id);
+    try {
+      const j = await graphGet(q('', { ids: ids.join(','), fields: 'created_time' }), token) as Record<string, { created_time?: string }>;
+      for (const id of ids) await set(id, metaTime(j[id]?.created_time));
+    } catch (e) {
+      if (e instanceof MetaError && e.fatal) return; // хязгаар / сүлжээ — дараа дахин
+      // Нэг нь устгагдсан бол бүх багц алдаа — нэг нэгээр
+      for (const id of ids) {
+        try { const j = await graphGet(q(id, { fields: 'created_time' }), token) as { created_time?: string }; await set(id, metaTime(j.created_time)); }
+        catch (e2) { if (e2 instanceof MetaError && e2.fatal) return; await set(id, null); }
+      }
+    }
+  }
 }
 
 /** Бараа бүрийн бүүстийг Active кампанит-уудаас (зөвхөн амжилттай уншсан account-ууд) тооцож, өөрчлөгдсөнийг бичнэ */
@@ -497,13 +538,26 @@ export async function metaBanner(actor: UserActor) {
   const accounts = cfg.accounts.map((a) => ({ id: a.id, ad: a.ad, name: names.get(a.id) || `AD${a.ad}`, active: am.get(a.id)?.active ?? 0, unknown: am.get(a.id)?.unknown ?? 0, ok: ok.includes(a.id) }));
   const l = linked[0] ?? { products: 0, boosts: 0, cents: null };
   const lead = isLead(actor);
+  const dup = Object.fromEntries([...(await dupProducts(ok))].map(([k, v]) => [String(k), v]));
   return {
     enabled: true as const, managed, lastOkAt: st.lastOkAt ?? null, error: st.error ?? null, unknown,
     // #231: нийт доллар — зөвхөн удирдлага
     totals: { active: accounts.reduce((x, a) => x + a.active, 0), products: l.products, boosts: l.boosts, dollars: lead ? Math.round(Number(l.cents ?? 0) / 100) : null },
     accounts,
     spend: await spendBrief(actor, lead), spendError: lead ? st.spendError ?? null : null, spendAt: st.spendAt ?? null,
+    /** #232: давхар AD — барааId → Active бүүсттэй AD дугаарууд (2+) */
+    dup,
   };
+}
+
+/** #232 (эзэн): нэг бараа 2+ ad account-д Active — барааId → AD дугаарууд */
+async function dupProducts(ok: string[]): Promise<Map<number, number[]>> {
+  if (!ok.length) return new Map();
+  const rows = await db.$queryRaw<{ pid: number; ads: number[] }[]>`
+    SELECT COALESCE("manualProductId", "productId") AS pid, array_agg(DISTINCT "adNumber" ORDER BY "adNumber") AS ads
+    FROM "MetaAdCampaign" WHERE active AND "accountId" = ANY(${ok}) AND COALESCE("manualProductId", "productId") IS NOT NULL
+    GROUP BY 1 HAVING count(DISTINCT "accountId") > 1`;
+  return new Map(rows.map((r) => [r.pid, r.ads]));
 }
 
 // ───────────── #231: Бодит зарцуулалт (өдрөөр) ─────────────
@@ -635,12 +689,15 @@ export async function metaCampaigns(actor: UserActor, p: { tab?: string; q?: str
   const pm = new Map(prods.map((x) => [x.id, x]));
   const names = new Map((st.accounts ?? []).map((a) => [a.id, a.name ?? '']));
   const skipped = await db.metaAdCampaign.count({ where: { accountId: { in: ok }, active: false, status: { in: ['NO_ADSET', 'SCHEDULED', 'ENDED', 'NO_ADS'] } } });
+  const dup = await dupProducts(ok);
   return {
     skipped,
     rows: rows.map((r) => {
       const pid = r.manualProductId ?? r.productId; const pr = pid ? pm.get(pid) : undefined;
       return { id: r.id, name: r.name, ad: r.adNumber, account: names.get(r.accountId) || `AD${r.adNumber}`, active: r.active, reason: r.active ? null : REASON_TEXT[r.status as InactiveReason] ?? REASON_TEXT.OFF, dollar: r.dailyCents === null ? null : Math.round(r.dailyCents) / 100, note: r.matchNote, manual: r.manualProductId !== null, linkedByName: r.linkedByName,
-        seenAt: r.seenAt, product: pr ? { id: pr.id, code: pr.code, name: pr.name, stopped: pr.status !== 'ACTIVE' } : null };
+        seenAt: r.seenAt, product: pr ? { id: pr.id, code: pr.code, name: pr.name, stopped: pr.status !== 'ACTIVE' } : null,
+        // #232: энэ бараа өөр ad account-д бас Active бүүсттэй
+        alsoIn: pid && r.active ? (dup.get(pid) ?? []).filter((a) => a !== r.adNumber) : [] };
     }),
     total, page, pages, unknown: await unknownCount(), lastOkAt: st.lastOkAt ?? null,
   };
@@ -664,4 +721,189 @@ export async function linkCampaign(actor: UserActor, b: { campaignId?: unknown; 
   // Холбоосыг шууд тусгана (Meta-г дахин уншихгүй)
   if (await metaManaged()) await applyToProducts((await readStatus()).okAccounts ?? []);
   return { ok: true };
+}
+
+// ───────────── #232: Маркетингийн ажилтан тус бүрийн үнэлгээ (товчлолоор) ─────────────
+
+/** Кампанит-ын нэрний эхний үг (жижиг үсгээр): «DAV - гутлын үдээс 0124» → dav. Код, тоо бол null */
+export function campaignTag(name: string): string | null {
+  const t = name.trim().split(/[\s\-–—_|,.:;/()[\]]+/).filter(Boolean)[0];
+  if (!t || /^\d+$/.test(t) || /^[A-Za-z]*\d{4}[A-Za-z]?$/.test(t) || t.length > 20) return null;
+  return t.toLowerCase();
+}
+export interface TagMap { tag: string; userId: string }
+async function readTags(): Promise<TagMap[]> {
+  const r = await db.appSetting.findUnique({ where: { key: KEY_TAGS } });
+  const v = (r?.value ?? {}) as { tags?: TagMap[] };
+  return Array.isArray(v.tags) ? v.tags : [];
+}
+const marketersList = () => db.user.findMany({ where: { isActive: true, roles: { hasSome: ['MARKETING', 'MARKETING_LEAD'] } }, select: { id: true, name: true }, orderBy: { name: 'asc' } });
+const assertTagEditor = (a: UserActor) => { if (!a.roles.some((r) => r === 'SUPER_ADMIN' || r === 'MARKETING_LEAD')) throw forbidden('Супер админ, Ахлах маркетинг засна'); };
+
+/** Товчлолын тохиргоо + 30 хоногт гарсан оноогоогүй товчлолууд */
+export async function getTags(actor: UserActor) {
+  assertView(actor);
+  const [tags, users] = await Promise.all([readTags(), marketersList()]);
+  const known = new Set(tags.map((t) => t.tag));
+  const names = await db.metaAdCampaign.findMany({ where: { OR: [{ createdTime: { gte: new Date(Date.now() - 30 * 86_400_000) } }, { active: true }] }, select: { name: true } });
+  const cnt = new Map<string, number>();
+  for (const n of names) { const t = campaignTag(n.name); if (t && !known.has(t)) cnt.set(t, (cnt.get(t) ?? 0) + 1); }
+  return {
+    canEdit: actor.roles.some((r) => r === 'SUPER_ADMIN' || r === 'MARKETING_LEAD'),
+    tags, users,
+    unmapped: [...cnt].map(([tag, n]) => ({ tag, campaigns: n })).sort((a, b) => b.campaigns - a.campaigns).slice(0, 100),
+  };
+}
+export async function setTags(actor: UserActor, b: { tags?: unknown }) {
+  assertTagEditor(actor);
+  if (!Array.isArray(b.tags) || b.tags.length > 200) throw badRequest('Товчлолын жагсаалт буруу (200 хүртэл)');
+  const users = new Map((await marketersList()).map((u) => [u.id, u.name]));
+  const list: TagMap[] = [];
+  for (const x of b.tags as { tag?: unknown; userId?: unknown }[]) {
+    const tag = String(x?.tag ?? '').trim().toLowerCase();
+    if (!tag) continue;
+    if (tag.length > 20 || /[\s\-–—_|,.:;/()[\]]/.test(tag) || campaignTag(tag) !== tag) throw badRequest(`Товчлол буруу: «${tag.slice(0, 20)}» (нэг үг, 20 хүртэл тэмдэгт)`);
+    const userId = String(x?.userId ?? '');
+    if (!users.has(userId)) throw badRequest(`«${tag}» — маркетингийн ажилтан сонгоно уу`);
+    if (list.some((l) => l.tag === tag)) throw badRequest(`«${tag}» давхардсан`);
+    list.push({ tag, userId });
+  }
+  const before = await readTags();
+  const value = { tags: list } as unknown as Prisma.InputJsonValue;
+  await db.$transaction(async (tx) => {
+    await tx.appSetting.upsert({ where: { key: KEY_TAGS }, create: { key: KEY_TAGS, value, updatedById: actor.id }, update: { value, updatedById: actor.id } });
+    await writeAudit(actor, 'meta_ads.tags', 'AppSetting', KEY_TAGS, { before: before.map((t) => `${t.tag}→${users.get(t.userId) ?? t.userId}`), after: list.map((t) => `${t.tag}→${users.get(t.userId)}`) } as unknown as Prisma.InputJsonValue, tx, ['settings']);
+  });
+  return getTags(actor);
+}
+
+const MAX_EVAL_DAYS = 62;
+function evalRange(fromIn?: string, toIn?: string) {
+  const today = ubDay();
+  const ok = (x?: string) => !!x && /^\d{4}-\d{2}-\d{2}$/.test(x) && !Number.isNaN(Date.parse(x));
+  let to = ok(toIn) ? toIn! : today; if (to > today) to = today;
+  let from = ok(fromIn) ? fromIn! : to; if (from > to) from = to;
+  if (addDays(from, MAX_EVAL_DAYS - 1) < to) from = addDays(to, -(MAX_EVAL_DAYS - 1));
+  return { from, to, today };
+}
+const ubYmd = (d: Date) => ubDay(d);
+interface CampInfo { id: string; name: string; accountId: string; adNumber: number; active: boolean; pid: number | null; created: string; key: string }
+/** Кампанит → бүлэг (ажилтан эсвэл «tag:xxx» оноогоогүй, «tag:» товчлолгүй) */
+function groupKey(name: string, tm: Map<string, string>) {
+  const t = campaignTag(name);
+  return t ? tm.get(t) ?? `tag:${t}` : 'tag:';
+}
+
+/** Үнэлгээний түүхий өгөгдөл: хугацаанд үүссэн кампанит + хугацааны зарцуулалт, захиалгын хуваарилалт */
+async function evalData(from: string, to: string) {
+  const tags = await readTags();
+  const tm = new Map(tags.map((t) => [t.tag, t.userId]));
+  const t0 = new Date(`${from}T00:00:00+08:00`), t1 = new Date(`${addDays(to, 1)}T00:00:00+08:00`);
+  // Хугацаанд үүссэн (үүссэн цаг тодорхойгүй бол ERP-д анх бүртгэгдсэн цаг)
+  const created = await db.$queryRaw<{ id: string; name: string; accountId: string; adNumber: number; active: boolean; pid: number | null; ct: Date }[]>`
+    SELECT id, name, "accountId", "adNumber", active, COALESCE("manualProductId", "productId") AS pid, COALESCE("createdTime", "createdAt") AS ct
+    FROM "MetaAdCampaign" WHERE COALESCE("createdTime", "createdAt") >= ${t0} AND COALESCE("createdTime", "createdAt") < ${t1}`;
+  const spend = await db.$queryRaw<{ id: string; name: string; accountId: string; adNumber: number; active: boolean; pid: number | null; ct: Date; day: Date; cents: number }[]>`
+    SELECT c.id, c.name, c."accountId", c."adNumber", c.active, COALESCE(c."manualProductId", c."productId") AS pid, COALESCE(c."createdTime", c."createdAt") AS ct, s.day, s."spendCents" AS cents
+    FROM "MetaSpendDay" s JOIN "MetaAdCampaign" c ON c.id = s."campaignId"
+    WHERE s.day >= ${dateOnly(from)} AND s.day <= ${dateOnly(addDays(to, 1))} AND s."spendCents" > 0`;
+  const camps = new Map<string, CampInfo>();
+  const add = (r: { id: string; name: string; accountId: string; adNumber: number; active: boolean; pid: number | null; ct: Date }) => {
+    if (!camps.has(r.id)) camps.set(r.id, { id: r.id, name: r.name, accountId: r.accountId, adNumber: r.adNumber, active: r.active, pid: r.pid, created: ubYmd(r.ct), key: groupKey(r.name, tm) });
+  };
+  created.forEach(add); spend.forEach(add);
+  // campaignId|day → цент (хугацаа + дараагийн өдөр — «маргааш нь тогтсон»)
+  const sp = new Map<string, number>(); const prodDay = new Map<string, number>();
+  for (const r of spend) {
+    const d = ymdOf(r.day); sp.set(`${r.id}|${d}`, r.cents);
+    if (r.pid && d <= to) prodDay.set(`${r.pid}|${d}`, (prodDay.get(`${r.pid}|${d}`) ?? 0) + r.cents);
+  }
+  const pids = [...new Set([...prodDay.keys()].map((k) => Number(k.split('|')[0])))];
+  const aggs = pids.length ? await unitsByDay(from, to, pids) : [];
+  const om = new Map(aggs.map((a) => [`${a.productId}|${a.day}`, a.orders]));
+  /** Кампанит-д ногдох захиалга (тэр өдрийн барааны зарцуулалтын харьцаагаар) */
+  const ordersOf = (c: CampInfo, d: string) => {
+    if (!c.pid) return 0; const cents = sp.get(`${c.id}|${d}`) ?? 0; const tot = prodDay.get(`${c.pid}|${d}`) ?? 0;
+    return tot > 0 ? ((om.get(`${c.pid}|${d}`) ?? 0) * cents) / tot : 0;
+  };
+  const createdIds = new Set(created.map((c) => c.id));
+  const dup = await dupProducts((await readStatus()).okAccounts ?? []);
+  return { tags, tm, camps, sp, ordersOf, createdIds, dup };
+}
+const r1 = (n: number) => Math.round(n * 10) / 10;
+
+/**
+ * #232: ажилтан тус бүрийн үнэлгээ. Удирдлага бүгдийг (оноогоогүй товчлол ч), энгийн маркетинг зөвхөн өөрийгөө.
+ * «Маргааш нь тогтсон» = үүссэн дараагийн өдөр нь мөнгө зарцуулсан; өнөөдөр үүссэн бол «хүлээгдэж буй».
+ */
+export async function marketerEval(actor: UserActor, p: { from?: string; to?: string }) {
+  assertView(actor);
+  const { from, to, today } = evalRange(p.from, p.to);
+  const lead = isLead(actor);
+  const users = await marketersList();
+  const un = new Map(users.map((u) => [u.id, u.name]));
+  const { camps, sp, ordersOf, createdIds, dup } = await evalData(from, to);
+  const days: string[] = []; for (let d = to; d >= from; d = addDays(d, -1)) days.push(d);
+  type Agg = { created: number; survived: number; pending: number; active: number; off: number; dup: number; spendCents: number; orders: number; boosts: number; goalMet: number;
+    daily: Map<string, { created: number; survived: number; spendCents: number; orders: number }> };
+  const by = new Map<string, Agg>();
+  const g = (k: string) => { let a = by.get(k); if (!a) { a = { created: 0, survived: 0, pending: 0, active: 0, off: 0, dup: 0, spendCents: 0, orders: 0, boosts: 0, goalMet: 0, daily: new Map() }; by.set(k, a); } return a; };
+  const dd = (a: Agg, d: string) => { let x = a.daily.get(d); if (!x) { x = { created: 0, survived: 0, spendCents: 0, orders: 0 }; a.daily.set(d, x); } return x; };
+  for (const c of camps.values()) {
+    const a = g(c.key);
+    if (createdIds.has(c.id)) {
+      a.created++; const x = dd(a, c.created); x.created++;
+      if (c.created >= today) a.pending++;
+      else if ((sp.get(`${c.id}|${addDays(c.created, 1)}`) ?? 0) > 0) { a.survived++; x.survived++; }
+      if (c.active) { a.active++; if (c.pid && dup.has(c.pid)) a.dup++; } else a.off++;
+    }
+    let cents = 0, orders = 0;
+    for (const d of days) {
+      const ce = sp.get(`${c.id}|${d}`) ?? 0; if (!ce) continue;
+      const o = ordersOf(c, d); cents += ce; orders += o;
+      const x = dd(a, d); x.spendCents += ce; x.orders += o;
+    }
+    if (cents > 0) { a.boosts++; a.spendCents += cents; a.orders += orders; if (orders >= Math.max(1, Math.round(cents / 100)) - 1e-9) a.goalMet++; }
+  }
+  const rows = [...by].filter(([k]) => lead || k === actor.id).map(([k, a]) => {
+    const tag = k.startsWith('tag:') ? k.slice(4) : null;
+    return {
+      key: k, userId: tag === null ? k : null, name: tag === null ? un.get(k) ?? 'Хуучин ажилтан' : tag ? `❓ «${tag}» — ажилтан оноогоогүй` : '❓ Товчлолгүй кампанит',
+      unmapped: tag !== null, created: a.created, survived: a.survived, pending: a.pending, active: a.active, off: a.off, dup: a.dup,
+      survivedPct: a.created - a.pending > 0 ? Math.round((a.survived / (a.created - a.pending)) * 100) : null,
+      spend: a.spendCents / 100, orders: r1(a.orders), perOrder: a.orders > 0 ? Math.round(a.spendCents / a.orders) / 100 : null, boosts: a.boosts, goalMet: a.goalMet,
+      daily: days.map((d) => { const x = a.daily.get(d); return { day: d, created: x?.created ?? 0, survived: x?.survived ?? 0, spend: (x?.spendCents ?? 0) / 100, orders: r1(x?.orders ?? 0) }; })
+        .filter((x) => x.created || x.spend || x.orders),
+    };
+  }).sort((x, y) => Number(x.unmapped) - Number(y.unmapped) || y.created - x.created || y.spend - x.spend);
+  // Өөрийн мөргүй энгийн маркетинг — хоосон мөр (товчлол оноогоогүй)
+  if (!lead && !rows.length) rows.push({ key: actor.id, userId: actor.id, name: actor.name, unmapped: false, created: 0, survived: 0, pending: 0, active: 0, off: 0, dup: 0, survivedPct: null, spend: 0, orders: 0, perOrder: null, boosts: 0, goalMet: 0, daily: [] });
+  return { from, to, today, lead, rows };
+}
+
+/** Нэг ажилтны (эсвэл оноогоогүй товчлолын) кампанит-ууд — хугацаанд үүссэн эсвэл зарцуулсан */
+export async function marketerCampaigns(actor: UserActor, p: { key?: string; from?: string; to?: string; page?: number }) {
+  assertView(actor);
+  const key = String(p.key ?? '');
+  if (!isLead(actor) && key !== actor.id) throw forbidden();
+  const { from, to, today } = evalRange(p.from, p.to);
+  const { camps, sp, ordersOf, createdIds, dup } = await evalData(from, to);
+  const days: string[] = []; for (let d = to; d >= from; d = addDays(d, -1)) days.push(d);
+  const st = await readStatus(); const names = new Map((st.accounts ?? []).map((a) => [a.id, a.name ?? '']));
+  const list = [...camps.values()].filter((c) => c.key === key).map((c) => {
+    let cents = 0, orders = 0;
+    for (const d of days) { const ce = sp.get(`${c.id}|${d}`) ?? 0; if (ce) { cents += ce; orders += ordersOf(c, d); } }
+    const isNew = createdIds.has(c.id);
+    return { id: c.id, name: c.name, ad: c.adNumber, account: names.get(c.accountId) || `AD${c.adNumber}`, created: c.created, isNew, active: c.active,
+      survived: !isNew ? null : c.created >= today ? null : (sp.get(`${c.id}|${addDays(c.created, 1)}`) ?? 0) > 0,
+      spend: cents / 100, orders: r1(orders), target: cents > 0 ? Math.max(1, Math.round(cents / 100)) : 0, productId: c.pid,
+      alsoIn: c.active && c.pid ? (dup.get(c.pid) ?? []).filter((a) => a !== c.adNumber) : [] };
+  }).sort((a, b) => b.created.localeCompare(a.created) || b.spend - a.spend);
+  const total = list.length; const pages = Math.max(1, Math.ceil(total / PAGE));
+  const page = Math.min(Math.max(1, Number(p.page) || 1), pages);
+  const slice = list.slice((page - 1) * PAGE, page * PAGE);
+  const pids = [...new Set(slice.map((x) => x.productId).filter((x): x is number => !!x))];
+  const prods = pids.length ? await db.product.findMany({ where: { id: { in: pids } }, select: { id: true, code: true, name: true } }) : [];
+  const pm = new Map(prods.map((x) => [x.id, x]));
+  return { from, to, total, page, pages, rows: slice.map((x) => ({ ...x, product: x.productId ? pm.get(x.productId) ?? null : null })) };
 }

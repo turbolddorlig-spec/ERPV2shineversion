@@ -816,6 +816,11 @@ async function main() {
     const sp = await req('/api/meta-ads?view=spend', { cookie: mkM.cookie });
     const spOp = await req('/api/meta-ads?view=spend', { cookie: opM.cookie });
     check('Meta зарцуулалт: маркетингт өөрийнх (нийт алга), операторт үгүй', sp.status === 200 && sp.text.includes('"totals":null') && spOp.status === 403, `${sp.status} ${spOp.status}`);
+    // #232: ажилтны үнэлгээ — маркетинг өөрийгөө, оператор үгүй; товчлолыг энгийн маркетинг засахгүй
+    const ev = await req('/api/meta-ads?view=eval', { cookie: mkM.cookie });
+    const evOp = await req('/api/meta-ads?view=eval', { cookie: opM.cookie });
+    const tg = await req('/api/meta-ads', { method: 'POST', cookie: mkM.cookie, body: { action: 'tags', tags: [] } });
+    check('Meta ажилтны үнэлгээ: маркетинг 200, оператор 403, товчлол засах 403', ev.status === 200 && ev.text.includes('"rows"') && evOp.status === 403 && tg.status === 403, `${ev.status} ${evOp.status} ${tg.status}`);
   }
 
   // ───── «Зөвхөн ажлын байрнаас» (#86) ─────

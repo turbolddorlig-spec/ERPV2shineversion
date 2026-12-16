@@ -1837,6 +1837,8 @@ model MetaAdCampaign {
   /// Танигдаагүй шалтгаан: nocode | notfound:0260 | ambiguous:0259:2
   matchNote       String?
   linkedByName    String?
+  /// #232: Meta дээр үүссэн цаг (created_time)
+  createdTime     DateTime?
   seenAt          DateTime @default(now())
   createdAt       DateTime @default(now())
   updatedAt       DateTime @default(now()) @updatedAt
@@ -1844,6 +1846,7 @@ model MetaAdCampaign {
   @@index([productId])
   @@index([manualProductId])
   @@index([active])
+  @@index([createdTime])
 }
 
 /// #231: кампанит бүрийн өдрийн бодит зарцуулалт (Meta insights, ad account-ын өдрөөр)

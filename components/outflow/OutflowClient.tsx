@@ -21,13 +21,19 @@ const digits = (s: string) => s.replace(/\D/g, '').slice(0, 7);
 const inputCls = 'h-10 min-w-0 rounded-[10px] border border-line bg-surface px-2.5 text-[13.5px]';
 const md = (d: string) => `${Number(d.slice(5, 7))}/${Number(d.slice(8))}`;
 /** #230: бүүст Meta-гаас автоматаар (гараар засахгүй) — нүд дарахад тухайн барааны кампанит-ууд */
-const MetaCtx = createContext<{ managed: boolean; open: (productId: number, name: string) => void }>({ managed: false, open: () => undefined });
+const MetaCtx = createContext<{ managed: boolean; open: (productId: number, name: string) => void; dup: Record<string, number[]> }>({ managed: false, open: () => undefined, dup: {} });
+/** #232 (эзэн): нэг бараа 2+ ad account-д — жижиг тэмдэг (том анхааруулга биш) */
+function DupMark({ ads }: { ads?: number[] }) {
+  if (!ads || ads.length < 2) return null;
+  return <span data-dup-ad className="block text-[10.5px] font-semibold leading-tight text-warn" title={`Энэ бараа ${ads.map((a) => `AD${a}`).join(', ')} дээр зэрэг бүүсттэй`}>давхар AD{ads.join('+')}</span>;
+}
 interface MetaBanner {
   enabled: boolean; managed?: boolean; lastOkAt?: string | null; error?: string | null; unknown?: number;
   totals?: { active: number; products: number; boosts: number; dollars: number | null };
   accounts?: { id: string; ad: number; name: string; active: number; unknown: number; ok: boolean }[];
   /** #231: өнөөдөр (одоогоор), өчигдрийн төсөв / зарцуулсан — удирдлагад нийт, маркетингт өөрийн барааных */
   spend?: { day: string; today: boolean; spend: number; budget: number | null }[]; spendError?: string | null; spendAt?: string | null;
+  dup?: Record<string, number[]>;
 }
 const usd = (n: number | null | undefined) => (n === null || n === undefined ? '—' : `$${n.toLocaleString('en-US', { maximumFractionDigits: n >= 100 ? 0 : 2 })}`);
 const pct = (spend: number, budget: number | null) => (budget && budget > 0 ? ` (${Math.round((spend / budget) * 100)}%)` : '');
@@ -116,6 +122,7 @@ export function OutflowClient() {
   const [meta, setMeta] = useState<MetaBanner | null>(null);
   const [metaDlg, setMetaDlg] = useState<null | MetaInit>(null);
   const [spendDlg, setSpendDlg] = useState<string | null>(null);
+  const [mevalDlg, setMevalDlg] = useState(false);
   const load = useCallback(async () => {
     try {
       api<MetaBanner>('/api/meta-ads?view=banner').then(setMeta).catch(() => null);
@@ -134,7 +141,8 @@ export function OutflowClient() {
   );
 
   const managed = !!meta?.managed;
-  const metaCtx = useMemo(() => ({ managed, open: (productId: number, name: string) => setMetaDlg({ tab: 'product', productId, name }) }), [managed]);
+  const dupMap = meta?.dup;
+  const metaCtx = useMemo(() => ({ managed, open: (productId: number, name: string) => setMetaDlg({ tab: 'product', productId, name }), dup: dupMap ?? {} }), [managed, dupMap]);
   return (
     <MetaCtx.Provider value={metaCtx}>
     <div className="full-bleed flex flex-col gap-4">
@@ -153,6 +161,7 @@ export function OutflowClient() {
                 {([['my', 'Өөрийн ажил'], ['work', 'Ажлын цонх'], ['eval', 'Үнэлгээ'], ...(d?.isLead ? [['pages', 'Пэйж хувиарлах'], ['stats', 'Статистик'], ['config', 'Тохиргоо']] : [])] as ['my' | 'work' | 'eval' | 'pages' | 'stats' | 'config', string][]).map(([k, l]) => (
                   <button key={k} type="button" onClick={() => { setMenu(false); setDlg({ k }); }} className="rounded-[9px] px-3 py-2 text-left text-[13.5px] font-semibold hover:bg-surface2">{l}</button>
                 ))}
+                {meta?.enabled ? <button type="button" data-meval-open onClick={() => { setMenu(false); setMevalDlg(true); }} className="rounded-[9px] px-3 py-2 text-left text-[13.5px] font-semibold hover:bg-surface2">👥 Ажилтны үнэлгээ (Meta)</button> : null}
               </div>
             </>
           ) : null}
@@ -289,7 +298,7 @@ export function OutflowClient() {
                 {r.variantCount > 1 ? <button type="button" onClick={() => toggle(r.id)} className="self-start text-[12.5px] font-semibold text-accent">{open.has(r.id) ? '▾ Өнгө, хэмжээ нуух' : `▸ Өнгө, хэмжээгээр (${r.variantCount})`}</button> : null}
                 {open.has(r.id) ? <VariantCards id={r.id} days={d.days} /> : null}
                 <div className="flex flex-wrap items-center gap-2 text-[12.5px] text-muted">
-                  {managed ? <button type="button" data-meta-row={r.id} onClick={() => setMetaDlg({ tab: 'product', productId: r.id, name: r.name })} className="font-semibold text-accent underline">📣 {r.zones ? `$${dayTotal(r)}/өдөр · бүүст ${r.zones}` : 'бүүстгүй'} · AD{r.adNumber ?? '—'}</button>
+                  {managed ? <button type="button" data-meta-row={r.id} onClick={() => setMetaDlg({ tab: 'product', productId: r.id, name: r.name })} className="font-semibold text-accent underline">📣 {r.zones ? `$${dayTotal(r)}/өдөр · бүүст ${r.zones}` : 'бүүстгүй'} · AD{r.adNumber ?? '—'}{meta?.dup?.[String(r.id)] ? <span data-dup-ad className="ml-1 text-[11px] font-semibold text-warn no-underline">давхар AD{meta.dup[String(r.id)]!.join('+')}</span> : null}</button>
                     : <span>${r.dollar} · бүүст {r.zones} · AD{r.adNumber ?? '—'}</span>}<span>Боломжтой {r.stock?.available ?? 0}</span>
                   {d.isSA ? (r.profit?.status ? <button type="button" onClick={() => setDlg({ k: 'profit', id: r.id })} className={clsx('font-bold underline', STATUS[r.profit.status].cls)}>{STATUS[r.profit.status].icon} {r.profit.orders}/{r.profit.target}</button>
                     : <button type="button" onClick={() => setDlg({ k: 'profit', id: r.id })} className="text-subtle underline">задаргаа</button>) : null}
@@ -310,6 +319,7 @@ export function OutflowClient() {
       {hover ? <HoverCard id={hover.id} x={hover.x} y={hover.y} variantId={hover.variantId} label={hover.label} /> : null}
       {metaDlg ? <MetaDialog init={metaDlg} onClose={() => setMetaDlg(null)} onChanged={() => void load()} /> : null}
       {spendDlg !== null ? <SpendDialog day={spendDlg} onClose={() => setSpendDlg(null)} /> : null}
+      {mevalDlg ? <MarketerEvalDialog onClose={() => setMevalDlg(false)} /> : null}
       {dlg?.k === 'alert' ? <AlertDialog row={dlg.row} onClose={() => setDlg(null)} post={post} /> : null}
       {dlg?.k === 'pageshort' ? <PageShortDialog onClose={() => setDlg(null)} post={post} /> : null}
       {dlg?.k === 'reorder' ? <ReorderDialog row={dlg.row} onClose={() => setDlg(null)} post={post} /> : null}
@@ -555,7 +565,7 @@ function AlertDialog({ row, onClose, post }: { row: Row; onClose: () => void; po
   );
 }
 
-interface MetaRow { id: string; name: string; ad: number; account: string; reason: string | null; active: boolean; dollar: number | null; note: string | null; manual: boolean; linkedByName: string | null; seenAt: string; product: { id: number; code: string; name: string; stopped: boolean } | null }
+interface MetaRow { id: string; name: string; ad: number; account: string; reason: string | null; active: boolean; dollar: number | null; note: string | null; manual: boolean; linkedByName: string | null; seenAt: string; product: { id: number; code: string; name: string; stopped: boolean } | null; alsoIn?: number[] }
 const noteText = (n: string | null) => {
   if (!n) return '';
   if (n === 'nocode') return 'Нэрийн төгсгөлд код алга';
@@ -620,6 +630,7 @@ function MetaDialog({ init, onClose, onChanged }: { init: MetaInit; onClose: () 
                 </div>
                 {c.product ? <div className="[overflow-wrap:anywhere] text-[12.5px]">→ <b>{c.product.code}</b> {c.product.name}{c.manual ? <span className="text-muted"> · гараар ({c.linkedByName ?? ''})</span> : null}{c.product.stopped ? <span className="font-semibold text-bad-ink"> · ⚠ Зогсоосон бараанд бүүст асаалттай</span> : null}</div>
                   : <div className="[overflow-wrap:anywhere] text-[12.5px] font-semibold text-warn">❓ {noteText(c.note)}</div>}
+                {c.alsoIn?.length ? <div data-also-in className="text-[12px] font-semibold text-warn">⚠ {c.alsoIn.map((a) => `AD${a}`).join(', ')} дээр бас бүүст бий (давхар AD)</div> : null}
                 {pick?.id === c.id ? <ProductPicker onPick={(pid) => void link(c, pid)} /> : null}
               </div>
             ))}
@@ -715,6 +726,141 @@ function SpendDialog({ day: day0, onClose }: { day: string; onClose: () => void 
   );
 }
 
+interface MevalRow {
+  key: string; userId: string | null; name: string; unmapped: boolean; created: number; survived: number; pending: number; active: number; off: number; dup: number;
+  survivedPct: number | null; spend: number; orders: number; perOrder: number | null; boosts: number; goalMet: number;
+  daily: { day: string; created: number; survived: number; spend: number; orders: number }[];
+}
+/** #232 (эзэн): маркетингийн ажилтан тус бүрийн үнэлгээ — кампанит-ын нэрний эхний үгээр (товчлол). Цалинд нөлөөлөхгүй. */
+function MarketerEvalDialog({ onClose }: { onClose: () => void }) {
+  const today = ubToday();
+  const monthStart = `${today.slice(0, 8)}01`;
+  const prevMonthEnd = shiftDay(monthStart, -1); const prevMonthStart = `${prevMonthEnd.slice(0, 8)}01`;
+  const presets: [string, string, string][] = [['Өнөөдөр', today, today], ['Өчигдөр', shiftDay(today, -1), shiftDay(today, -1)], ['7 хоног', shiftDay(today, -6), today], ['Энэ сар', monthStart, today], ['Өмнөх сар', prevMonthStart, prevMonthEnd]];
+  const [tab, setTab] = useState<'eval' | 'tags'>('eval');
+  const [from, setFrom] = useState(shiftDay(today, -6)); const [to, setTo] = useState(today);
+  const [d, setD] = useState<{ from: string; to: string; lead: boolean; rows: MevalRow[] } | null>(null);
+  const [err, setErr] = useState<string | null>(null);
+  const [openKey, setOpenKey] = useState<string | null>(null);
+  const load = useCallback(async () => {
+    try { setD(await api(`/api/meta-ads?${new URLSearchParams({ view: 'eval', from, to })}`)); setErr(null); } catch (e) { setErr(msg(e)); }
+  }, [from, to]);
+  useEffect(() => { if (tab === 'eval') void load(); }, [load, tab]);
+  return (
+    <Modal open onClose={onClose} size="xl" title="👥 Ажилтны үнэлгээ (Meta)" subtitle="Кампанит-ын нэрний эхний үгээр (товчлол, том/жижиг үсэг ялгахгүй) · «маргааш нь тогтсон» = дараа өдөр нь мөнгө зарцуулсан · цалинд нөлөөлөхгүй" footer={<Button onClick={onClose}>Хаах</Button>}>
+      <div data-meval-dialog className="flex min-w-0 flex-col gap-3">
+        {err ? <Notice>{err}</Notice> : null}
+        <div className="flex gap-1 self-start rounded-xl bg-surface2 p-1">
+          {([['eval', 'Үнэлгээ'], ['tags', '⚙ Товчлол']] as const).map(([k, l]) => <button key={k} type="button" data-meval-tab={k} onClick={() => setTab(k)} className={clsx('rounded-lg px-3 py-1.5 text-[13px] font-semibold', tab === k ? 'bg-surface text-ink shadow-sm' : 'text-muted')}>{l}</button>)}
+        </div>
+        {tab === 'tags' ? <TagsEditor /> : (
+          <>
+            <div className="flex flex-wrap items-center gap-2">
+              {presets.map(([l, f, t]) => <button key={l} type="button" onClick={() => { setFrom(f); setTo(t); }} className={clsx('rounded-full border px-3 py-1 text-[12.5px] font-semibold', from === f && to === t ? 'border-ink bg-ink text-surface' : 'border-line bg-surface')}>{l}</button>)}
+              <input type="date" value={from} max={to} onChange={(e) => e.target.value && setFrom(e.target.value)} className={inputCls} aria-label="Эхлэх өдөр" />
+              <input type="date" value={to} min={from} max={today} onChange={(e) => e.target.value && setTo(e.target.value)} className={inputCls} aria-label="Дуусах өдөр" />
+            </div>
+            {d && d.to === to && d.from > from ? <p className="text-[12px] text-muted">Хугацаа 62 хоног хүртэл — {d.from} – {d.to}</p> : null}
+            {!d ? <p className="text-muted">Ачаалж байна…</p> : d.rows.length === 0 ? <p className="text-muted">Энэ хугацаанд бүүст алга</p> : (
+              <div className="flex min-w-0 flex-col gap-2">
+                {d.rows.map((r) => (
+                  <div key={r.key} data-meval-row={r.key} className={clsx('min-w-0 rounded-xl border p-3 text-[13px]', r.unmapped ? 'border-warn/40 bg-warn-soft/40' : 'border-line')}>
+                    <button type="button" onClick={() => setOpenKey(openKey === r.key ? null : r.key)} className="flex w-full min-w-0 flex-col gap-1.5 text-left">
+                      <div className="flex min-w-0 items-start justify-between gap-2"><b className="min-w-0 text-[14px] [overflow-wrap:anywhere]">{r.name}</b><span className="shrink-0 text-[12px] text-accent">{openKey === r.key ? '▾ нуух' : '▸ дэлгэрэнгүй'}</span></div>
+                      <div className="flex min-w-0 flex-wrap gap-x-4 gap-y-1 tabular-nums">
+                        <span>Хийсэн <b>{r.created}</b></span>
+                        <span title="Үүссэний дараа өдөр нь мөнгө зарцуулсан">Маргааш нь тогтсон <b className="text-ok-ink">{r.survived}</b>{r.survivedPct !== null ? ` (${r.survivedPct}%)` : ''}{r.pending ? <span className="text-muted"> · {r.pending} хүлээгдэж буй</span> : null}</span>
+                        <span>Одоо Active <b>{r.active}</b></span><span>Унтарсан <b>{r.off}</b></span>
+                        {r.dup ? <span className="text-warn">давхар AD <b>{r.dup}</b></span> : null}
+                      </div>
+                      <div className="flex min-w-0 flex-wrap gap-x-4 gap-y-1 tabular-nums">
+                        <span>Зарцуулсан <b>{usd(r.spend)}</b></span><span>Захиалга <b>{r.orders}</b></span><span>1 захиалга <b>{usd(r.perOrder)}</b></span>
+                        <span title="Захиалга ≥ зарцуулсан $">Зорилт хангасан <b>{r.goalMet}</b>/{r.boosts} бүүст</span>
+                      </div>
+                    </button>
+                    {openKey === r.key ? <MevalDetail row={r} from={d.from} to={d.to} /> : null}
+                  </div>
+                ))}
+              </div>
+            )}
+          </>
+        )}
+      </div>
+    </Modal>
+  );
+}
+function MevalDetail({ row, from, to }: { row: MevalRow; from: string; to: string }) {
+  const [page, setPage] = useState(1);
+  const [d, setD] = useState<{ total: number; page: number; pages: number; rows: { id: string; name: string; ad: number; account: string; created: string; isNew: boolean; active: boolean; survived: boolean | null; spend: number; orders: number; target: number; alsoIn: number[]; product: { code: string; name: string } | null }[] } | null>(null);
+  useEffect(() => { void api<NonNullable<typeof d>>(`/api/meta-ads?${new URLSearchParams({ view: 'evalCampaigns', key: row.key, from, to, page: String(page) })}`).then(setD).catch(() => null); }, [row.key, from, to, page]);
+  return (
+    <div className="mt-2 flex min-w-0 flex-col gap-2 border-t border-line pt-2">
+      {row.daily.length ? (
+        <div className="overflow-x-auto rounded-lg border border-line">
+          <table className="w-full min-w-[380px] text-[12.5px]">
+            <thead><tr className="bg-surface2 text-[11.5px] text-muted"><th className="px-2 py-1 text-left">Өдөр</th><th className="px-2 text-right">Хийсэн</th><th className="px-2 text-right">Маргааш нь тогтсон</th><th className="px-2 text-right">Зарцуулсан</th><th className="px-2 text-right">Захиалга</th></tr></thead>
+            <tbody>{row.daily.map((x) => <tr key={x.day} className="border-t border-line"><td className="px-2 py-1">{x.day}</td><td className="px-2 text-right">{x.created}</td><td className="px-2 text-right">{x.created ? (x.day >= ubToday() ? 'хүлээгдэж буй' : x.survived) : '—'}</td><td className="px-2 text-right">{usd(x.spend)}</td><td className="px-2 text-right">{x.orders}</td></tr>)}</tbody>
+          </table>
+        </div>) : null}
+      {!d ? <p className="text-muted">Ачаалж байна…</p> : (
+        <div className="flex min-w-0 flex-col divide-y divide-line rounded-lg border border-line">
+          {d.rows.map((c) => (
+            <div key={c.id} data-meval-campaign={c.id} className="flex min-w-0 flex-col gap-0.5 p-2 text-[12.5px]">
+              <div className="[overflow-wrap:anywhere] font-semibold">{c.name}</div>
+              <div className="[overflow-wrap:anywhere] text-muted">{c.account} · үүссэн {c.created}{c.isNew ? '' : ' (өмнө)'} · {c.active ? <b className="text-ok-ink">Active</b> : 'унтарсан'}{c.survived === null ? '' : c.survived ? ' · маргааш нь тогтсон ✓' : ' · маргааш нь зарцуулаагүй'}{c.product ? ` · ${c.product.code}` : ''}</div>
+              <div className="tabular-nums">зарцуулсан <b>{usd(c.spend)}</b> · захиалга {c.orders}{c.target ? `/${c.target}` : ''}</div>
+              {c.alsoIn.length ? <div className="font-semibold text-warn">⚠ {c.alsoIn.map((a) => `AD${a}`).join(', ')} дээр бас бүүст бий (давхар AD)</div> : null}
+            </div>
+          ))}
+          {d.rows.length === 0 ? <p className="p-2 text-muted">Кампанит алга</p> : null}
+        </div>
+      )}
+      {d && d.pages > 1 ? <div className="flex items-center justify-center gap-2 text-[13px]"><Button size="sm" disabled={page <= 1} onClick={() => setPage(page - 1)}>‹</Button><span>{d.page} / {d.pages} · {d.total}</span><Button size="sm" disabled={page >= d.pages} onClick={() => setPage(page + 1)}>›</Button></div> : null}
+    </div>
+  );
+}
+/** Товчлол → ажилтан (Супер админ, Ахлах маркетинг засна) */
+function TagsEditor() {
+  const [d, setD] = useState<{ canEdit: boolean; tags: { tag: string; userId: string }[]; users: { id: string; name: string }[]; unmapped: { tag: string; campaigns: number }[] } | null>(null);
+  const [list, setList] = useState<{ tag: string; userId: string }[]>([]);
+  const [err, setErr] = useState<string | null>(null); const [ok, setOk] = useState<string | null>(null);
+  const load = useCallback(async () => { try { const r = await api<NonNullable<typeof d>>('/api/meta-ads?view=tags'); setD(r); setList(r.tags); } catch (e) { setErr(msg(e)); } }, []);
+  useEffect(() => { void load(); }, [load]);
+  const save = async () => {
+    try { const r = await api<NonNullable<typeof d>>('/api/meta-ads', { method: 'POST', json: { action: 'tags', tags: list.filter((x) => x.tag.trim()) } }); setD(r); setList(r.tags); setOk('Хадгалагдлаа'); setErr(null); }
+    catch (e) { setErr(msg(e)); setOk(null); }
+  };
+  if (!d) return <p className="text-muted">Ачаалж байна…</p>;
+  const ro = !d.canEdit;
+  return (
+    <div data-tags-editor className="flex min-w-0 flex-col gap-3">
+      {err ? <Notice>{err}</Notice> : null}{ok ? <Notice tone="ok">{ok}</Notice> : null}
+      <p className="text-[12.5px] text-muted">Кампанит-ын нэрний эхний үг: «DAV - гутлын үдээс 0124» → dav. Нэг ажилтанд хэд хэдэн товчлол байж болно.{ro ? ' Супер админ, Ахлах маркетинг засна.' : ''}</p>
+      <div className="flex min-w-0 flex-col gap-2">
+        {list.map((x, i) => (
+          <div key={i} data-tag-row className="flex min-w-0 flex-wrap items-center gap-2">
+            <input value={x.tag} disabled={ro} onChange={(e) => setList(list.map((y, j) => (j === i ? { ...y, tag: e.target.value.toLowerCase().replace(/\s/g, '').slice(0, 20) } : y)))} placeholder="товчлол" aria-label="Товчлол" className={clsx(inputCls, 'w-[120px]')} />
+            <span className="text-muted">→</span>
+            <select value={x.userId} disabled={ro} onChange={(e) => setList(list.map((y, j) => (j === i ? { ...y, userId: e.target.value } : y)))} aria-label="Ажилтан" className={clsx(inputCls, 'min-w-0 flex-1 sm:max-w-[260px]')}>
+              <option value="">— Ажилтан —</option>{d.users.map((u) => <option key={u.id} value={u.id}>{u.name}</option>)}
+            </select>
+            {!ro ? <Button size="sm" variant="ghost" aria-label="Устгах" onClick={() => setList(list.filter((_, j) => j !== i))}>✕</Button> : null}
+          </div>
+        ))}
+        {!ro ? <div className="flex flex-wrap gap-2"><Button size="sm" onClick={() => setList([...list, { tag: '', userId: '' }])}>+ Товчлол нэмэх</Button><Button size="sm" variant="primary" data-tags-save onClick={() => void save()}>Хадгалах</Button></div> : null}
+      </div>
+      {d.unmapped.length ? (
+        <div className="flex min-w-0 flex-col gap-1.5 rounded-xl bg-warn-soft/50 p-3">
+          <b className="text-[13px]">❓ Ажилтан оноогоогүй товчлол (сүүлийн 30 хоног)</b>
+          <div className="flex min-w-0 flex-wrap gap-1.5">
+            {d.unmapped.map((u) => <button key={u.tag} type="button" disabled={ro || list.some((x) => x.tag === u.tag)} data-unmapped-tag={u.tag} onClick={() => setList([...list, { tag: u.tag, userId: '' }])} className="min-w-0 max-w-full rounded-full border border-line bg-surface px-2.5 py-0.5 text-[12.5px] [overflow-wrap:anywhere] disabled:opacity-60">{u.tag} · {u.campaigns}{!ro ? ' ＋' : ''}</button>)}
+          </div>
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
 function ProductPicker({ onPick }: { onPick: (productId: number) => void }) {
   const [q, setQ] = useState(''); const [hits, setHits] = useState<{ id: number; code: string; name: string }[]>([]);
   useEffect(() => {
@@ -743,6 +889,7 @@ function BoostCell({ row, field, post }: { row: Row; field: 'dollar' | 'zones' |
       <td className="bg-surface2 group-hover:bg-lane px-0.5 py-1 text-center">
         <button type="button" data-meta-cell={field} aria-label={`${row.name} ${label} (Meta)`} title="Meta-гаас автоматаар — дарж кампанит-уудыг харах" onClick={() => mc.open(row.id, row.name)}
           className={clsx('h-8 min-w-10 rounded-md border border-dashed border-line px-1 text-center text-[13px] tabular-nums hover:bg-surface', field === 'zones' && row.zones > 0 && 'border-accent font-bold text-accent')}>{shown}</button>
+        {field === 'adNumber' ? <DupMark ads={mc.dup[String(row.id)]} /> : null}
       </td>
     );
   }
