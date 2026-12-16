@@ -7,6 +7,7 @@ import { Select } from '@/components/ui/Select';
 import { Lightbox } from '@/components/ui/Lightbox';
 import { api, ApiError } from '@/components/ui/api';
 import { ItemPicker, type PickLine } from '@/components/stock/ItemPicker';
+import { ChipsInput } from '@/components/ui/ChipsInput';
 import { ubDateTime } from '@/lib/format';
 import { imagesFrom, isHttp, ubDay, uploadImage, type Rights, type StockBrief } from './types';
 import { StockBadge } from './StockBadge';
@@ -19,11 +20,12 @@ interface Detail {
     createdAt: string; createdByName: string; archivedAt: string | null; version: number;
     receipt: { id: number; qty: number | null; at: string | null; by: string | null } | null;
     price?: string; cargo?: string;
-    links: string[];
+    links: string[]; company: boolean; imageCount: number;
     product: { id: number; code: string; name: string; thumb: string | null; variants: { variantId: number; code: string; label: string }[] } | null;
     stock?: StockBrief | null; reorderId?: number | null;
   };
   rights: Rights;
+  canRegister: boolean;
   images: { id: number; sm: string; md: string; lg: string; w: number; h: number }[];
   comments: { id: number; userName: string; text: string; createdAt: string }[];
   history: { id: number; action: string; actorName: string; at: string; details: Record<string, unknown> | null }[];
@@ -36,6 +38,7 @@ const ACTION: Record<string, string> = {
   'board.card_added': 'Карт нэмсэн', 'board.card_updated': 'Зассан', 'board.card_moved': 'Зөөсөн', 'board.card_archived': 'Архивласан',
   'board.card_restored': 'Сэргээсэн', 'board.image_added': 'Зураг нэмсэн', 'board.image_removed': 'Зураг хассан', 'board.image_cover': 'Нүүр зураг сольсон',
   'board.card_receipt': 'Агуулахын орлого үүсгэсэн', 'board.card_copied': 'Хуулж үүсгэсэн',
+  'board.card_registered': 'ERP-д шинэ бараа бүртгэсэн', 'board.card_linked': 'ERP-ийн бараатай холбосон',
 };
 function histText(h: Detail['history'][number]) {
   const d = h.details ?? {};
@@ -43,6 +46,7 @@ function histText(h: Detail['history'][number]) {
   if (h.action === 'board.card_updated') return Object.keys((d.changes ?? {}) as object).join(', ');
   if (h.action === 'board.card_receipt') return `№${String(d.receiptId ?? '')} · ${String(d.qty ?? '')}`;
   if (h.action === 'board.card_added') return String(d.column ?? '');
+  if (h.action === 'board.card_registered' || h.action === 'board.card_linked') return `«${String(d.from ?? '')}» → «${String(d.to ?? '')}» (${String(d.code ?? '')})`;
   return '';
 }
 
@@ -187,7 +191,11 @@ export function CardDialog({ cardId, columns, onClose, onChanged }: { cardId: nu
               {c.receipt ? (
                 <Notice tone="ok">✅ Агуулахын орлого №{c.receipt.id} · {c.receipt.qty ?? ''} ширхэг · {c.receipt.by} · {ubDateTime(c.receipt.at)}</Notice>
               ) : d.rights.receipt ? (
-                receipt ? <ReceiptForm cardId={c.id} product={c.product} qty={c.qty} onDone={(t) => { setReceipt(false); void load(); onChanged(); setOk(t); }} onCancel={() => setReceipt(false)} />
+                receipt ? (
+                  c.company && !c.product
+                    ? <LinkProduct card={c} canRegister={d.canRegister} onLinked={async (t) => { await load(true); onChanged(); setOk(t); }} onCancel={() => setReceipt(false)} />
+                    : <ReceiptForm cardId={c.id} product={c.product} qty={c.qty} onDone={(t) => { setReceipt(false); void load(); onChanged(); setOk(t); }} onCancel={() => setReceipt(false)} />
+                )
                   : <div><Button onClick={() => setReceipt(true)} data-card-receipt>📥 Агуулахын орлого</Button></div>
               ) : null}
             </div>
@@ -275,5 +283,120 @@ function ReceiptForm({ cardId, product, qty, onDone, onCancel }: { cardId: numbe
         <Button variant="ghost" onClick={onCancel}>Болих</Button>
       </div>
     </section>
+  );
+}
+
+/**
+ * #229e (эзэн): ERP-д холбогдоогүй карт дээр «📥 Агуулахын орлого» — эхлээд барааг тодорхойлно:
+ * цоо шинэ бол «🆕 Шинэ бараа бүртгэх» (нэрийг оносноор засаж, «Бараа» хуудасны журмаар), байгаа бол «🔗 ERP-ийн бараа сонгох».
+ * Дараа нь тэр бараа сонгогдсон орлогын маягт гарна.
+ */
+function LinkProduct({ card, canRegister, onLinked, onCancel }: { card: Detail['card']; canRegister: boolean; onLinked: (t: string) => Promise<void>; onCancel: () => void }) {
+  const [mode, setMode] = useState<'ask' | 'new' | 'pick'>('ask');
+  return (
+    <section className="flex flex-col gap-2.5 rounded-xl border border-line p-3" data-card-link-product>
+      <h4 className="text-[14px] font-bold">📥 Агуулахын орлого</h4>
+      {mode === 'ask' ? (
+        <>
+          <p className="text-[13px] [overflow-wrap:anywhere]">{card.isNew ? <><b>🆕 Энэ бол ERP-д бүртгэлгүй шинэ бараа.</b> Бүртгэх үү? Нэрийг нь оносон нэрээр засаж өгнө.</> : 'Энэ карт ERP-ийн бараатай холбогдоогүй. Шинэ бараа бол бүртгэнэ, байгаа бараа бол сонгож холбоно.'}</p>
+          <div className="flex flex-wrap gap-2">
+            {canRegister ? <Button variant="primary" onClick={() => setMode('new')} data-register-open>🆕 Шинэ бараа бүртгэх</Button> : null}
+            <Button onClick={() => setMode('pick')} data-link-open>🔗 ERP-ийн бараа сонгох</Button>
+            <Button variant="ghost" onClick={onCancel}>Болих</Button>
+          </div>
+          {!canRegister ? <p className="text-[12px] text-muted">Шинэ бараа бүртгэх эрх танд алга («Бараа» хуудас засах эрхтэй хүн бүртгэнэ).</p> : null}
+        </>
+      ) : mode === 'new' ? <RegisterForm card={card} onDone={onLinked} onBack={() => setMode('ask')} /> : <PickProduct card={card} onDone={onLinked} onBack={() => setMode('ask')} />}
+    </section>
+  );
+}
+
+interface Opt { id: number; name: string; isActive: boolean }
+
+function RegisterForm({ card, onDone, onBack }: { card: Detail['card']; onDone: (t: string) => Promise<void>; onBack: () => void }) {
+  const [code, setCode] = useState('');
+  const [name, setName] = useState(card.title.split('\n')[0]!.slice(0, 200));
+  const [price, setPrice] = useState('');
+  const [cost, setCost] = useState('');
+  const [categoryId, setCategoryId] = useState('');
+  const [colors, setColors] = useState<string[]>([]);
+  const [sizes, setSizes] = useState<string[]>([]);
+  const [cats, setCats] = useState<Opt[]>([]);
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState<string | null>(null);
+  useEffect(() => {
+    api<{ items: Opt[] }>('/api/catalog/categories').then((r) => setCats(r.items)).catch(() => undefined);
+    api<{ code: string }>('/api/products/next-code').then((r) => setCode((c) => c || r.code)).catch(() => undefined);
+  }, []);
+  const submit = async () => {
+    setBusy(true); setErr(null);
+    try {
+      const r = await api<{ code: string; name: string; imageFails: string[] }>(`/api/board/cards/${card.id}`, { method: 'POST', json: { action: 'register', product: {
+        code, name, price, categoryId: categoryId || null, colors, sizes, ...(cost !== '' ? { costPrice: cost } : {}),
+      } } });
+      await onDone(`✅ «${r.name}» (${r.code}) ERP-д бүртгэгдлээ — одоо орлогын тоог оруулна уу${r.imageFails.length ? ` · ⚠️ ${r.imageFails.join('; ')}` : ''}`);
+    } catch (e) { setErr(msg(e)); setBusy(false); }
+  };
+  const input = 'h-10 rounded-[10px] border border-line bg-surface px-3 text-[14px] font-normal text-ink';
+  return (
+    <div className="flex flex-col gap-2.5" data-register-form>
+      <p className="text-[12.5px] text-muted">«Бараа» хуудасны шинэ бараа бүртгэлтэй адил. Картын {card.imageCount} зураг барааны зураг болно. Хадгалахад карт шинэ нэрээ авна.</p>
+      {err ? <Notice>{err}</Notice> : null}
+      <div className="grid gap-2.5 sm:grid-cols-2">
+        <label className="flex flex-col gap-1 text-[12.5px] font-semibold text-muted">Код *
+          <input value={code} onChange={(e) => setCode(e.target.value)} maxLength={40} className={input} data-register-code />
+        </label>
+        <label className="flex flex-col gap-1 text-[12.5px] font-semibold text-muted">Зарах үнэ (₮) *
+          <input value={price} inputMode="numeric" onChange={(e) => setPrice(e.target.value.replace(/\D/g, '').slice(0, 9))} className={input} data-register-price />
+        </label>
+        <label className="flex flex-col gap-1 text-[12.5px] font-semibold text-muted sm:col-span-2">Нэр * (оносон нэр)
+          <input value={name} onChange={(e) => setName(e.target.value)} maxLength={200} className={input} data-register-name />
+        </label>
+        <label className="flex flex-col gap-1 text-[12.5px] font-semibold text-muted">Өртөг (₮)
+          <input value={cost} inputMode="numeric" onChange={(e) => setCost(e.target.value.replace(/\D/g, '').slice(0, 9))} className={input} />
+        </label>
+        <Select id="register-cat" label="Ангилал" value={categoryId} onChange={(e) => setCategoryId(e.target.value)}>
+          <option value="">— Сонгоогүй —</option>
+          {cats.filter((x) => x.isActive).map((x) => <option key={x.id} value={x.id}>{x.name}</option>)}
+        </Select>
+        <ChipsInput id="register-colors" label="Өнгө" values={colors} onChange={setColors} placeholder="Хар, Цагаан…" />
+        <ChipsInput id="register-sizes" label="Хэмжээ" values={sizes} onChange={setSizes} placeholder="37, 38, 39…" />
+      </div>
+      <div className="flex flex-wrap gap-2">
+        <Button variant="primary" loading={busy} disabled={!code.trim() || !name.trim() || !price} onClick={() => void submit()} data-register-save>🆕 Бүртгээд орлого руу</Button>
+        <Button variant="ghost" onClick={onBack}>‹ Буцах</Button>
+      </div>
+    </div>
+  );
+}
+
+function PickProduct({ card, onDone, onBack }: { card: Detail['card']; onDone: (t: string) => Promise<void>; onBack: () => void }) {
+  const [q, setQ] = useState('');
+  const [hits, setHits] = useState<{ id: number; code: string; name: string; thumb: string | null }[]>([]);
+  const [err, setErr] = useState<string | null>(null);
+  useEffect(() => {
+    const t = q.trim();
+    if (t.length < 2) { setHits([]); return; }
+    const h = setTimeout(() => {
+      api<{ items: typeof hits }>(`/api/board/products?${new URLSearchParams({ columnId: String(card.columnId), q: t })}`).then((r) => setHits(r.items)).catch((e) => setErr(msg(e)));
+    }, 250);
+    return () => clearTimeout(h);
+  }, [q, card.columnId]);
+  const link = async (id: number, name: string) => {
+    try { await api(`/api/board/cards/${card.id}`, { method: 'POST', json: { action: 'link', productId: id } }); await onDone(`🔗 «${name}»-тэй холбогдлоо — одоо орлогын тоог оруулна уу`); } catch (e) { setErr(msg(e)); }
+  };
+  return (
+    <div className="flex flex-col gap-2" data-pick-product>
+      {err ? <Notice>{err}</Notice> : null}
+      <input autoFocus value={q} onChange={(e) => setQ(e.target.value)} placeholder="ERP-ийн барааны код, нэр…" aria-label="ERP бараа хайх" className="h-10 rounded-[10px] border border-line bg-surface px-3 text-[14px]" />
+      {hits.map((h) => (
+        <button key={h.id} type="button" onClick={() => void link(h.id, h.name)} data-pick-product-hit={h.id} className="flex items-center gap-2 rounded-lg border border-line px-2 py-1.5 text-left hover:bg-surface2">
+          {/* eslint-disable-next-line @next/next/no-img-element */}
+          {h.thumb ? <img src={h.thumb} alt="" className="h-10 w-10 shrink-0 rounded-md object-cover" /> : <span className="h-10 w-10 shrink-0 rounded-md bg-surface2" />}
+          <span className="min-w-0 flex-1 text-[13px] [overflow-wrap:anywhere]"><b>{h.name}</b><br /><span className="text-[11.5px] text-muted">🏷 {h.code}</span></span>
+        </button>
+      ))}
+      <div><Button variant="ghost" onClick={onBack}>‹ Буцах</Button></div>
+    </div>
   );
 }

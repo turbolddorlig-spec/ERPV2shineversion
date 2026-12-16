@@ -3,8 +3,12 @@ import type { Role } from '@prisma/client';
 import { db } from '../db';
 import { writeAudit } from '../audit';
 import { badRequest, conflict, forbidden, notFound } from '../errors';
-import { canOperateStock } from '../permissions';
-import { boardMediaUrl, mediaUrl, saveBoardImage } from '../storage';
+import { canEdit, canOperateStock } from '../permissions';
+import { readFile } from 'node:fs/promises';
+import path from 'node:path';
+import { UPLOAD_DIR, boardMediaUrl, mediaUrl, saveBoardImage } from '../storage';
+import { createProduct } from './products';
+import { addProductImage } from './product-images';
 import { cancelReorderOf, createReorder, stockBrief, type StockBrief } from './outflow';
 import { getBrand, brandText } from './brand';
 import { createReceipt } from './stock/docs';
@@ -20,6 +24,7 @@ import type { UserActor } from './users';
  *  - Маркетинг: зөвхөн «Бүх бараа» — тэдэнд сонгогдсон баганууд, багана тус бүрээрээ, үнэгүй, зөвхөн харна.
  *  - #229c: картын огноо (datedAt ?? createdAt); «огноо шинэчлэх» баганад орход тухайн өдрөөр. «⧉ Copy».
  *  - #229d: карт ↔ ERP бараа (код/нэрээр хайж), нөөц карт дээр (үнэ харах эрхтэнд), «🚚 Захиалсан» багана, 5 хүртэл линк.
+ *  - #229e: ERP бараа сонгоход өмнөх картаас бүгд дагана; цоо шинэ барааг орлогын үед ERP-д бүртгэнэ (картын зураг → барааны зураг).
  *  Үнэ (price), карго (cargo) — сервер талаас хасаж өгнө.
  *  Карт устахгүй: «Архивлах» (нуух) → «Архив»-аас сэргээнэ.
  */
@@ -411,6 +416,19 @@ export async function addCard(actor: UserActor, input: Record<string, unknown>) 
     productId = p.id;
     if (!d.title) d.title = p.name.slice(0, 500);
   }
+  // #229e (эзэн): тэр бараагаар өмнө карт байсан бол хамгийн сүүлийнхээс бүгд (тоо, линк, үнэ, карго, тэмдэглэл, зураг) дагана
+  const prev = productId ? await db.boardCard.findFirst({ where: { boardId: b.id, productId }, orderBy: [{ createdAt: 'desc' }, { id: 'desc' }] }) : null;
+  const prevImages = prev ? await db.boardCardImage.findMany({ where: { cardId: prev.id, deletedAt: null }, orderBy: [{ position: 'asc' }, { id: 'asc' }] }) : [];
+  if (prev) {
+    if (!('qty' in input) || input.qty === null || input.qty === '' || input.qty === undefined) d.qty = prev.qty ?? (input.fallbackQty ? cardFields({ qty: input.fallbackQty }, false).qty : null);
+    if (!('links' in input) && !('link' in input)) { d.links = prev.links.length ? prev.links : prev.link ? [prev.link] : []; d.link = (d.links as string[])[0] ?? ''; }
+    if (!('note' in input)) d.note = prev.note;
+    // үнэ харах эрхгүй хүн (агуулах) нэмсэн ч өмнөх үнэ дагана — тэр өөрөө харахгүй
+    if (!x.price || !('price' in input)) d.price = prev.price;
+    if (!x.price || !('cargo' in input)) d.cargo = prev.cargo;
+  } else if (productId && (d.qty === undefined || d.qty === null) && input.fallbackQty) {
+    d.qty = cardFields({ qty: input.fallbackQty }, false).qty;
+  }
   const title = String(d.title ?? '');
   if (!title && !input.withImage) throw badRequest('Картын нэр бичнэ үү (эсвэл зураг Ctrl+V)');
   return inTx(async (tx) => {
@@ -423,9 +441,10 @@ export async function addCard(actor: UserActor, input: Record<string, unknown>) 
         price: String(d.price ?? ''), cargo: String(d.cargo ?? ''), createdById: actor.id, createdByName: actor.name, productId,
       },
     });
+    if (prevImages.length) await tx.boardCardImage.createMany({ data: prevImages.map((i) => ({ cardId: c.id, fileKey: i.fileKey, width: i.width, height: i.height, position: i.position })) });
     await bump(tx, b.id);
-    await writeAudit(actor, 'board.card_added', 'BoardCard', String(c.id), { boardId: b.id, column: col.name, title, ...(productId ? { productId } : {}) }, tx, ['board']);
-    return { id: c.id };
+    await writeAudit(actor, 'board.card_added', 'BoardCard', String(c.id), { boardId: b.id, column: col.name, title, ...(productId ? { productId } : {}), ...(prev ? { fromCardId: prev.id } : {}) }, tx, ['board']);
+    return { id: c.id, fromCardId: prev?.id ?? null };
   });
 }
 
@@ -601,6 +620,7 @@ export async function cardDetail(actor: UserActor, cardId: unknown) {
   return {
     card: {
       id: card.id, boardId: card.boardId, columnId: card.columnId, columnName: column?.name ?? '', title: card.title, qty: card.qty, link: card.link, links: linksOf(card), note: card.note, isNew: card.isNew,
+      company: b.key === 'company', imageCount: images.length,
       product: product ? {
         id: product.id, code: product.code, name: product.name, thumb: product.images[0] ? mediaUrl(product.images[0].fileKey, 'sm') : null,
         variants: product.variants.map((v) => ({ variantId: v.id, code: v.code, label: [v.color, v.size].filter(Boolean).join(' / ') })),
@@ -611,6 +631,8 @@ export async function cardDetail(actor: UserActor, cardId: unknown) {
       ...(x.price ? { price: card.price, cargo: card.cargo } : {}),
     },
     rights: pub(x),
+    /** #229e: шинэ барааг ERP-д бүртгэх эрх («Бараа» хуудас засах) */
+    canRegister: canEdit(actor.roles, 'products'),
     images: images.map((i) => ({ id: i.id, sm: boardMediaUrl(i.fileKey, 'sm'), md: boardMediaUrl(i.fileKey, 'md'), lg: boardMediaUrl(i.fileKey, 'lg'), w: i.width, h: i.height })),
     comments: (x.edit || x.receipt ? comments : []).map((c) => ({ id: c.id, userName: c.userName, text: c.text, createdAt: c.createdAt })),
     history: hist,
@@ -644,7 +666,54 @@ export async function boardProducts(actor: UserActor, columnId: unknown, q: unkn
   const rank = (p: { code: string }) => (p.code.toLowerCase() === lo ? 0 : p.code.toLowerCase().startsWith(lo) ? 1 : 2);
   const top = rows.sort((a, c) => rank(a) - rank(c)).slice(0, 8);
   const stock = x.price ? await stockBrief(top.map((p) => p.id)) : null;
-  return { items: top.map((p) => ({ id: p.id, code: p.code, name: p.name, thumb: p.images[0] ? mediaUrl(p.images[0].fileKey, 'sm') : null, ...(stock ? { stock: stock.get(p.id) ?? null } : {}) })) };
+  const had = top.length ? new Set((await db.boardCard.groupBy({ by: ['productId'], where: { boardId: b.id, productId: { in: top.map((p) => p.id) } } })).map((r) => r.productId)) : new Set();
+  return { items: top.map((p) => ({ id: p.id, code: p.code, name: p.name, thumb: p.images[0] ? mediaUrl(p.images[0].fileKey, 'sm') : null, prev: had.has(p.id), ...(stock ? { stock: stock.get(p.id) ?? null } : {}) })) };
+}
+
+/** ERP-д холбогдоогүй компанийн самбарын карт (бүртгэх / холбох) */
+async function unlinkedCard(actor: UserActor, cardId: unknown) {
+  const r = await cardFor(actor, cardId, 'view');
+  if (!r.x.edit && !r.x.receipt) throw forbidden('Энэ картыг засах эрхгүй');
+  if (r.b.key !== 'company') throw badRequest('Зөвхөн компанийн самбарт');
+  if (r.card.productId) throw conflict('Карт ERP-ийн бараатай аль хэдийн холбогдсон', 'already_linked');
+  if (r.card.archivedAt) throw conflict('Карт архивлагдсан байна');
+  return r;
+}
+
+/**
+ * #229e (эзэн): цоо шинэ бараа агуулахад ирэхэд — «Бараа» хуудасны бүртгэлийн журмаар (createProduct) ERP-д бүртгэнэ,
+ * картын зургууд барааны зураг болно, карт шинэ (оносон) нэрээ авч тэр бараатай холбогдоно. Үлдэгдэлд хүрэхгүй (орлого тусдаа).
+ */
+export async function registerCardProduct(actor: UserActor, cardId: unknown, input: Record<string, unknown>) {
+  const { card, b } = await unlinkedCard(actor, cardId);
+  const product = await createProduct(actor, input as Parameters<typeof createProduct>[1]);
+  const imgs = await db.boardCardImage.findMany({ where: { cardId: card.id, deletedAt: null }, orderBy: [{ position: 'asc' }, { id: 'asc' }] });
+  const imageFails: string[] = [];
+  for (const [i, im] of imgs.entries()) {
+    try {
+      const buf = await readFile(path.join(UPLOAD_DIR, `${im.fileKey}-lg.webp`));
+      await addProductImage(actor, product.id, buf, { color: '', reason: `Бараа татах самбарын картаас (#${card.id})` });
+    } catch (e) { imageFails.push(`${i + 1}-р зураг: ${(e as Error).message}`); }
+  }
+  await inTx(async (tx) => {
+    await tx.boardCard.update({ where: { id: card.id }, data: { productId: product.id, title: product.name.slice(0, 500), version: { increment: 1 } } });
+    await bump(tx, b.id);
+    await writeAudit(actor, 'board.card_registered', 'BoardCard', String(card.id), { productId: product.id, code: product.code, from: card.title, to: product.name, images: imgs.length - imageFails.length }, tx, ['board']);
+  });
+  return { productId: product.id, code: product.code, name: product.name, imageFails };
+}
+
+/** ERP-д аль хэдийн байгаа барааг картад холбоно — карт ERP нэрээ авна */
+export async function linkCardProduct(actor: UserActor, cardId: unknown, productIdIn: unknown) {
+  const { card, b } = await unlinkedCard(actor, cardId);
+  const p = await db.product.findUnique({ where: { id: cleanId(productIdIn, 'Бараа') }, select: { id: true, code: true, name: true } });
+  if (!p) throw notFound('Бараа олдсонгүй');
+  await inTx(async (tx) => {
+    await tx.boardCard.update({ where: { id: card.id }, data: { productId: p.id, title: p.name.slice(0, 500), version: { increment: 1 } } });
+    await bump(tx, b.id);
+    await writeAudit(actor, 'board.card_linked', 'BoardCard', String(card.id), { productId: p.id, code: p.code, from: card.title, to: p.name }, tx, ['board']);
+  });
+  return { productId: p.id };
 }
 
 /* ───────────── Зураг ───────────── */

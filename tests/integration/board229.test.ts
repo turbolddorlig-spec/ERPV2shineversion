@@ -427,4 +427,70 @@ describe('#229 Бараа татах самбар', () => {
     expect(await db.stockMove.count()).toBe(0);
     expect(await db.auditLog.count({ where: { action: 'outflow.reorder' } })).toBe(2);
   });
+
+  it('#229e ERP бараа дахин сонгоход өмнөх картаас бүгд дагана; анх удаа бол зөвхөн нэр, зураг', async () => {
+    const comp = await boardId(sa, 'company');
+    const c1 = await ccol(comp, 'Хүслэн өнөөдөр татах', [pur, wh]);
+    const c2 = await ccol(comp, 'Төлбөр төлсөн', [pur, wh]);
+    const p = await P.createProduct(sa, { code: 'PRV-1', name: 'Өмнө татсан бараа', price: 10000 });
+    expect((await B.boardProducts(pur, c1, 'PRV')).items[0]!.prev).toBe(false);
+    // анх удаа: ERP нэр, үлдсэн нь хоосон
+    const first = await B.addCard(pur, { columnId: c1, productId: p.id });
+    expect(first.fromCardId).toBeNull();
+    expect(await db.boardCard.findUniqueOrThrow({ where: { id: first.id } })).toMatchObject({ title: 'Өмнө татсан бараа', qty: null, price: '', links: [] });
+    await B.updateCard(pur, first.id, { qty: 600, price: '399ю', cargo: '20k', note: 'хар өнгө', links: ['https://x.example/a', 'https://x.example/b'], title: 'Хүслэнгийн тэмдэглэсэн нэр' });
+    const img = await B.addCardImage(pur, first.id, await png());
+    await B.moveCard(pur, { cardId: first.id, columnId: c2, index: 0 });
+    await B.archiveCard(pur, first.id, true); // архивласан ч өмнөх карт гэж тооцно
+    expect((await B.boardProducts(pur, c1, 'PRV')).items[0]!.prev).toBe(true);
+    // дахин сонгоход бүгд дагана, нэр нь ERP-ийнх, огноо өнөөдөр
+    const again = await B.addCard(pur, { columnId: c1, productId: p.id });
+    expect(again.fromCardId).toBe(first.id);
+    const row = await db.boardCard.findUniqueOrThrow({ where: { id: again.id }, include: { images: true } });
+    expect([row.title, row.qty, row.price, row.cargo, row.note, row.links, row.datedAt, row.receiptId]).toEqual(['Өмнө татсан бараа', 600, '399ю', '20k', 'хар өнгө', ['https://x.example/a', 'https://x.example/b'], null, null]);
+    expect(row.images.map((i) => i.fileKey)).toEqual([fk(img.sm)]);
+    // агуулах (үнэ харахгүй) нэмсэн ч өмнөх үнэ дагана (өөрөө харахгүй)
+    const byWh = await B.addCard(wh, { columnId: c1, productId: p.id });
+    expect((await db.boardCard.findUniqueOrThrow({ where: { id: byWh.id } })).price).toBe('399ю');
+    expect('price' in (await B.cardDetail(wh, byWh.id)).card).toBe(false);
+    // «🔴 Татах»-аас: өмнөх карт байхгүй бол санал болгох тоо (fallbackQty)
+    const p2 = await P.createProduct(sa, { code: 'PRV-2', name: 'Шинэ татах', price: 1000 });
+    const fb = await B.addCard(pur, { columnId: c1, productId: p2.id, fallbackQty: 45 });
+    expect((await db.boardCard.findUniqueOrThrow({ where: { id: fb.id } })).qty).toBe(45);
+  });
+
+  it('#229e цоо шинэ бараа: «🆕 Шинэ бараа» карт → орлогын үед ERP-д бүртгэж (оносон нэр, картын зураг), холбоод орлого; үлдэгдэл зөрөхгүй', async () => {
+    const comp = await boardId(sa, 'company');
+    const c = await ccol(comp, 'Агуулахад ирсэн', [pur, wh, mk]);
+    const k = await card(pur, c, 'Улаан цүнх 30см (таамаг нэр)', { isNew: true, qty: 600 });
+    await B.addCardImage(pur, k, await png());
+    expect((await B.cardDetail(wh, k)).canRegister).toBe(true);
+    expect((await B.cardDetail(pur, k)).canRegister).toBe(false); // бараа захиалга «Бараа» засах эрхгүй
+    await expect(B.registerCardProduct(pur, k, { code: 'NEW-1', name: 'x', price: 1000 })).rejects.toMatchObject({ status: 403 });
+    await expect(B.registerCardProduct(mk, k, { code: 'NEW-1', name: 'x', price: 1000 })).rejects.toMatchObject({ status: 403 }); // маркетинг картыг засахгүй
+    const r = await B.registerCardProduct(wh, k, { code: 'NEW-1', name: 'Улаан цүнх 30см (оносон нэр)', price: 39000, colors: ['Улаан'] });
+    expect(r.imageFails).toEqual([]);
+    const prod = await db.product.findUniqueOrThrow({ where: { id: r.productId }, include: { images: true, variants: true } });
+    expect([prod.code, prod.name, prod.price, prod.images.length, prod.images[0]!.isMain, prod.variants.length]).toEqual(['NEW-1', 'Улаан цүнх 30см (оносон нэр)', 39000, 1, true, 1]);
+    const d = await B.cardDetail(wh, k);
+    expect([d.card.title, d.card.product?.code, d.card.isNew]).toEqual(['Улаан цүнх 30см (оносон нэр)', 'NEW-1', true]);
+    await expect(B.registerCardProduct(wh, k, { code: 'NEW-2', name: 'Дахин нэр', price: 1000 })).rejects.toMatchObject({ code: 'already_linked' });
+    // давхар код → алдаа, карт холбогдохгүй
+    const k2 = await card(pur, c, 'өөр шинэ', { isNew: true });
+    await expect(B.registerCardProduct(wh, k2, { code: 'NEW-1', name: 'Өөр нэр', price: 1000 })).rejects.toMatchObject({ code: 'code_taken' });
+    expect((await db.boardCard.findUniqueOrThrow({ where: { id: k2 } })).productId).toBeNull();
+    // байгаа бараатай холбох
+    await B.linkCardProduct(pur, k2, r.productId);
+    expect((await db.boardCard.findUniqueOrThrow({ where: { id: k2 } })).title).toBe('Улаан цүнх 30см (оносон нэр)');
+    // орлого — журналаар, үлдэгдэл = орлогын тоо
+    const w = await W.createWarehouse(sa, { name: 'Төв' });
+    await B.cardReceipt(wh, k, { warehouseId: w.id, lines: [{ variantId: prod.variants[0]!.id, qty: 300 }] });
+    expect((await db.stockBalance.aggregate({ where: { variantId: prod.variants[0]!.id }, _sum: { qty: true } }))._sum.qty).toBe(300);
+    expect((await db.stockMove.aggregate({ where: { variantId: prod.variants[0]!.id }, _sum: { qty: true } }))._sum.qty).toBe(300);
+    // нийлүүлэгчийн самбарт бүртгэхгүй
+    const sb = await boardId(sup1, 'shop');
+    const sk = await card(sup1, await col(sup1, sb, 'А'), 'нийлүүлэгчийн', { isNew: true });
+    await expect(B.registerCardProduct(sa, sk, { code: 'NEW-9', name: 'Нийлүүлэгчийн нэр', price: 1000 })).rejects.toMatchObject({ status: 400 });
+    expect(await db.auditLog.count({ where: { action: { in: ['board.card_registered', 'board.card_linked'] } } })).toBe(2);
+  });
 });

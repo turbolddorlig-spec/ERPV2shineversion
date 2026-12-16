@@ -776,6 +776,15 @@ async function main() {
     const lk = await req(`/api/board/cards/${cardId}`, { cookie: saB.cookie, method: 'PATCH', body: { links: ['https://e2e.example/1', 'https://e2e.example/2'] } });
     const lkD = await req(`/api/board/cards/${cardId}`, { cookie: saB.cookie });
     check('самбар: олон линк хадгалагдав', lk.status === 200 && lkD.text.includes('"links":["https://e2e.example/1","https://e2e.example/2"]'), lkD.text.slice(0, 160));
+    const nk = await req('/api/board/cards', { cookie: saB.cookie, method: 'POST', body: { action: 'add', columnId: colId, title: 'e2e шинэ бараа (таамаг)', isNew: true } });
+    const nkId = JSON.parse(nk.text).id as number;
+    const ecode = `E2E-${Date.now().toString(36)}`;
+    const rg = await req(`/api/board/cards/${nkId}`, { cookie: saB.cookie, method: 'POST', body: { action: 'register', product: { code: ecode, name: 'e2e оносон нэр', price: 1000 } } });
+    const rgD = await req(`/api/board/cards/${nkId}`, { cookie: saB.cookie });
+    check('самбар: шинэ барааг ERP-д бүртгэж карт шинэ нэрээ авав', rg.status === 201 && rgD.text.includes('"title":"e2e оносон нэр"') && rgD.text.includes(ecode.toUpperCase()), rg.text.slice(0, 120));
+    const again = await req('/api/board/cards', { cookie: saB.cookie, method: 'POST', body: { action: 'add', columnId: colId, productId: JSON.parse(rg.text).productId } });
+    check('самбар: ERP бараа дахин сонгоход өмнөх картаас', again.status === 201 && JSON.parse(again.text).fromCardId === nkId, again.text.slice(0, 120));
+    for (const id of [nkId, JSON.parse(again.text).id]) await req(`/api/board/cards/${id}`, { cookie: saB.cookie, method: 'POST', body: { action: 'archive' } });
     const navP = await req('/board', { cookie: (await loginAs('80000001')).cookie });
     check('самбар: «Бараа татах» цэснээс нуугдсан', navP.status === 200 && !navP.text.includes('href="/reorder"'), String(navP.status));
     const mkTabs = await req('/api/board', { cookie: mk.cookie });

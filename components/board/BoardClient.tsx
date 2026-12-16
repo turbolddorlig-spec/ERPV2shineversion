@@ -199,7 +199,7 @@ function BoardView({ boardId }: { boardId: number }) {
   };
 
   const addProduct = async (row: ReorderRow, col: Column) => {
-    await call(() => api('/api/board/cards', { method: 'POST', json: { action: 'add', columnId: col.id, productId: row.id, ...(row.suggestQty ? { qty: row.suggestQty } : {}) } }));
+    await call(() => api('/api/board/cards', { method: 'POST', json: { action: 'add', columnId: col.id, productId: row.id, ...(row.suggestQty ? { fallbackQty: row.suggestQty } : {}) } }));
     setInfo(`＋ «${row.name}» → «${col.name}»`); setTimeout(() => setInfo(null), 4000);
   };
 
@@ -404,7 +404,7 @@ function CopyDialog({ card, columns, onClose, onDone }: { card: CardSummary; col
 }
 
 /** «+ Карт нэмэх»: бичээд Enter; Ctrl+V-ээр зураг; файл чирж оруулна */
-interface ProductHit { id: number; code: string; name: string; thumb: string | null; stock?: StockBrief | null }
+interface ProductHit { id: number; code: string; name: string; thumb: string | null; prev?: boolean; stock?: StockBrief | null }
 
 /** «+ Карт нэмэх»: бичээд Enter (шинэ бараа); компанийн самбарт код/нэр бичихэд ERP-ийн бараа зурагтай гарна → сонгоход ERP нэрээр */
 function Composer({ columnId, company, price, state, onState, onCreated, setErr }: { columnId: number; company: boolean; price: boolean; state: { files: File[] } | null; onState: (v: { files: File[] } | null) => void; onCreated: () => void; setErr: (s: string | null) => void }) {
@@ -428,12 +428,13 @@ function Composer({ columnId, company, price, state, onState, onCreated, setErr 
   useEffect(() => () => urls.forEach((u) => URL.revokeObjectURL(u)), [urls]);
   useEffect(() => { if (state) setTimeout(() => ref.current?.focus(), 0); }, [state]);
   if (!state) return <button type="button" data-card-add onClick={() => onState({ files: [] })} className="m-2 mt-1 flex h-9 items-center gap-1.5 rounded-lg px-2 text-[13px] font-semibold text-muted hover:bg-surface">＋ Карт нэмэх</button>;
-  const submit = async (productId?: number) => {
+  const submit = async (productId?: number, isNew = false) => {
     const t = title.trim();
     if (!t && !files.length && !productId) { onState(null); return; }
+    if (isNew && !t && !files.length) { setErr('Шинэ барааны нэрийг бичнэ үү (эсвэл зураг Ctrl+V)'); return; }
     setBusy(true);
     try {
-      const r = await api<{ id: number }>('/api/board/cards', { method: 'POST', json: productId ? { action: 'add', columnId, productId, withImage: files.length > 0 } : { action: 'add', columnId, title: t, withImage: files.length > 0 } });
+      const r = await api<{ id: number }>('/api/board/cards', { method: 'POST', json: productId ? { action: 'add', columnId, productId, withImage: files.length > 0 } : { action: 'add', columnId, title: t, withImage: files.length > 0, ...(isNew ? { isNew: true } : {}) } });
       for (const f of files) await uploadImage(r.id, f);
       setTitle(''); setHits([]); onState({ files: [] }); setErr(null); onCreated();
     } catch (e) { setErr(msg(e)); } finally { setBusy(false); }
@@ -463,17 +464,18 @@ function Composer({ columnId, company, price, state, onState, onCreated, setErr 
                 {h.thumb ? <img src={h.thumb} alt="" className="h-10 w-10 shrink-0 rounded-md object-cover" /> : <span className="h-10 w-10 shrink-0 rounded-md bg-surface2" />}
                 <span className="flex min-w-0 flex-1 flex-col gap-0.5">
                   <span className="text-[12.5px] font-semibold leading-snug [overflow-wrap:anywhere]">{h.name}</span>
-                  <span className="text-[11px] text-muted [overflow-wrap:anywhere]">🏷 {h.code}</span>
+                  <span className="text-[11px] text-muted [overflow-wrap:anywhere]">🏷 {h.code}{h.prev ? <b className="text-info" data-hit-prev> · ↻ өмнөх картаас</b> : null}</span>
                   {price && h.stock ? <span><StockBadge s={h.stock} /></span> : null}
                 </span>
               </button>
             </li>
           ))}
-          <li className="px-1.5 pb-0.5 text-[11px] text-muted">Шинэ бараа бол Enter — бичсэн нэрээр</li>
+          <li className="px-1.5 pb-0.5 text-[11px] text-muted">ERP-д огт байхгүй бол «🆕 Шинэ бараа»</li>
         </ul>
       ) : null}
-      <div className="flex items-center gap-2">
+      <div className="flex flex-wrap items-center gap-1.5">
         <Button size="sm" variant="primary" loading={busy} onClick={() => void submit()} data-card-save>Карт нэмэх</Button>
+        {company ? <Button size="sm" variant="secondary" disabled={busy} onClick={() => void submit(undefined, true)} data-card-new title="ERP-д огт байхгүй цоо шинэ бараа — «ШИНЭ БАРАА» тэмдэгтэй">🆕 Шинэ бараа</Button> : null}
         <label className="cursor-pointer rounded-lg px-2 py-1.5 text-[12.5px] font-semibold text-muted hover:bg-surface">🖼 Зураг
           <input type="file" accept="image/*" multiple className="sr-only" onChange={(e) => { addFiles(Array.from(e.target.files ?? [])); e.target.value = ''; }} />
         </label>
