@@ -5,7 +5,7 @@ import { notFound } from '@/lib/errors';
 
 export const dynamic = 'force-dynamic';
 
-/** #230 Meta Ads (зөвхөн уншина). ?view = banner | campaigns | settings */
+/** #230 Meta Ads (зөвхөн уншина). ?view = banner | campaigns | settings | spend | productSpend */
 export async function GET(req: NextRequest) {
   try {
     const ctx = await requireApiUser(req, { page: 'goods-outflow' });
@@ -15,6 +15,9 @@ export async function GET(req: NextRequest) {
       case 'banner': return json(await S.metaBanner(ctx.actor));
       case 'campaigns': return json(await S.metaCampaigns(ctx.actor, { tab: g('tab'), q: g('q'), page: Number(g('page') ?? 1), productId: g('productId'), account: g('account') }));
       case 'settings': return json(await S.getMetaAdsSettings(ctx.actor));
+      // #231: өдрийн бодит зарцуулалт
+      case 'spend': return json(await S.metaSpend(ctx.actor, { day: g('day'), page: Number(g('page') ?? 1), q: g('q') }));
+      case 'productSpend': return json(await S.productSpend(ctx.actor, g('productId')));
       default: throw notFound();
     }
   } catch (e) { return errorResponse(e); }

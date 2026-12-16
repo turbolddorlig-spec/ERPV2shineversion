@@ -812,6 +812,10 @@ async function main() {
     check('Meta Ads: Барааны гарцын төлөв маркетингт, операторт үгүй', bn.status === 200 && bn.text.includes('"enabled"') && bnOp.status === 403, `${bn.status} ${bnOp.status}`);
     const cmp = await req('/api/meta-ads?view=campaigns&tab=unknown', { cookie: mkM.cookie });
     check('Meta Ads: кампанит жагсаалт хуудаслагдана', cmp.status === 200 && cmp.text.includes('"pages":'), cmp.text.slice(0, 80));
+    // #231: бодит зарцуулалт — маркетинг зөвхөн өөрийнх (нийт алга), оператор хориотой
+    const sp = await req('/api/meta-ads?view=spend', { cookie: mkM.cookie });
+    const spOp = await req('/api/meta-ads?view=spend', { cookie: opM.cookie });
+    check('Meta зарцуулалт: маркетингт өөрийнх (нийт алга), операторт үгүй', sp.status === 200 && sp.text.includes('"totals":null') && spOp.status === 403, `${sp.status} ${spOp.status}`);
   }
 
   // ───── «Зөвхөн ажлын байрнаас» (#86) ─────

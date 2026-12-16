@@ -1845,3 +1845,18 @@ model MetaAdCampaign {
   @@index([manualProductId])
   @@index([active])
 }
+
+/// #231: кампанит бүрийн өдрийн бодит зарцуулалт (Meta insights, ad account-ын өдрөөр)
+model MetaSpendDay {
+  campaignId  String
+  day         DateTime @db.Date
+  accountId   String
+  /// Зарцуулсан (центээр)
+  spendCents  Int      @default(0)
+  /// Тэр өдрийн хамгийн их өдрийн төсөв (центээр); нөхөж уншсан өнгөрсөн өдөрт null
+  budgetCents Int?
+  updatedAt   DateTime @default(now())
+
+  @@id([campaignId, day])
+  @@index([day])
+}

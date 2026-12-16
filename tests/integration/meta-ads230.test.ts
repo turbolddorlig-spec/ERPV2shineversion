@@ -177,7 +177,9 @@ describe('#230 Meta Ads тохиргоо, унших, бүүст', () => {
     expect(one.rows.map((x) => x.dollar).sort((a, b) => a! - b!)).toEqual([5, 15, 19]);
     // #230c: нийт ба account тус бүрээр
     const bn = await M.metaBanner(mk);
-    expect(bn).toMatchObject({ enabled: true, managed: true, unknown: 2, totals: { active: 7, products: 3, boosts: 5, dollars: 61 } });
+    // #231: энгийн маркетинг нийт долларыг харахгүй, Супер админ харна
+    expect(bn).toMatchObject({ enabled: true, managed: true, unknown: 2, totals: { active: 7, products: 3, boosts: 5, dollars: null } });
+    expect(await M.metaBanner(sa)).toMatchObject({ totals: { dollars: 61 } });
     expect((bn as { accounts: unknown[] }).accounts).toEqual([{ id: 'act_111111', ad: 1, name: 'Account act_111111', active: 7, unknown: 2, ok: true }]);
     // Тоологдоогүй (Meta-д асаалттай ч Ads Manager-ийн Active биш) — шалтгаантай
     const sk = await M.metaCampaigns(mk, { tab: 'skipped' });

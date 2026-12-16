@@ -180,14 +180,34 @@ const peakBoost = (segs: Seg[] | undefined, fromMs: number, toMs: number) =>
 
 // ───────────── Бүүстийн ашиг ─────────────
 
+/**
+ * #231 (эзэн): Meta-гийн БОДИТ зарцуулалт (цент) — «барааId|өдөр» → цент. Кампанит-ын одоогийн бараа холбоосоор (гараар холбосон давуу).
+ * Мэдээгүй өдөр (Meta асаахаас өмнө, гараар) — хуучин дүрэм.
+ */
+export async function spendByProductDay(productIds: number[], from: string, to: string): Promise<Map<string, number>> {
+  const out = new Map<string, number>();
+  if (!productIds.length) return out;
+  const rows = await db.$queryRaw<{ pid: number; day: Date; cents: bigint }[]>`
+    SELECT COALESCE(c."manualProductId", c."productId") AS pid, s.day, sum(s."spendCents") AS cents
+    FROM "MetaSpendDay" s JOIN "MetaAdCampaign" c ON c.id = s."campaignId"
+    WHERE s.day >= ${dateOnly(from)} AND s.day <= ${dateOnly(to)} AND COALESCE(c."manualProductId", c."productId") = ANY(${productIds}::int[])
+    GROUP BY 1, 2 HAVING sum(s."spendCents") > 0`;
+  for (const r of rows) out.set(`${r.pid}|${ymdOf(r.day)}`, Number(r.cents));
+  return out;
+}
+/** Зарцуулсан центээс зорилт (захиалга): $7.5 → 8 */
+export const spendTarget = (cents: number) => (cents > 0 ? Math.max(1, Math.round(cents / 100)) : 0);
+
 export type ProfitStatus = 'DIAMOND' | 'GOOD' | 'LOW' | 'LOSS';
 export interface DayProfit {
   day: string; qty: number; orders: number; revenue: number; cost: number; costEstimated: boolean; oppDelivery: number; boost: number;
-  /** Зорилт (захиалга) = бүүстийн тоо × $; бүүстгүй өдөр 0 */
+  /** Зорилт (захиалга) = бүүстийн тоо × $; бүүстгүй өдөр 0. #231: Meta-гийн зарцуулалттай өдөр = зарцуулсан $ */
   target: number;
+  /** #231: Meta-гийн бодит зарцуулалт ($, 2 оронтой); мэдээгүй бол null */
+  spent: number | null;
   profit: number; perUnit: number | null; status: ProfitStatus | null;
 }
-function profitOf(cfg: OutflowConfig, p: { price: number; costPrice: number | null }, a: { qty: number; revenue: number; orders: number } | undefined, pk: Peak, day: string): DayProfit {
+function profitOf(cfg: OutflowConfig, p: { price: number; costPrice: number | null }, a: { qty: number; revenue: number; orders: number } | undefined, pk: Peak, day: string, spentCents = 0): DayProfit {
   const qty = a?.qty ?? 0, revenue = a?.revenue ?? 0;
   const unitCost = p.costPrice ?? Math.round((p.price * cfg.costPct) / 100);
   const cost = qty * unitCost;
@@ -196,8 +216,10 @@ function profitOf(cfg: OutflowConfig, p: { price: number; costPrice: number | nu
   const oppDelivery = orders * (cfg.oppCost + cfg.deliveryCost);
   // Эзний шийдвэр (#153): зорилт = бүүстийн тоо × $ захиалга; бүүстийн зардал захиалга бүрт ханш (1$),
   // асаалттай мөртлөө 0 захиалга бол өдөрт зарцуулсан бүтэн дүн
-  const target = pk ? boostTarget(pk) : 0;
-  const boost = !pk ? 0 : orders > 0 ? orders * cfg.rate : target * cfg.rate;
+  // #231 (эзэн): Meta-гийн бодит зарцуулалттай өдөр — зардал = зарцуулсан $ × ханш, зорилт = зарцуулсан $
+  const real = spentCents > 0;
+  const target = real ? spendTarget(spentCents) : pk ? boostTarget(pk) : 0;
+  const boost = real ? Math.round((spentCents * cfg.rate) / 100) : !pk ? 0 : orders > 0 ? orders * cfg.rate : target * cfg.rate;
   const profit = revenue - cost - oppDelivery - boost;
   /** Нэг захиалгын ашиг */
   const perUnit = orders > 0 ? Math.round(profit / orders) : boost > 0 ? -boost : null;
@@ -209,7 +231,7 @@ function profitOf(cfg: OutflowConfig, p: { price: number; costPrice: number | nu
     else if (r < 1) status = 'LOW';
     else status = r >= 1.5 ? 'DIAMOND' : 'GOOD';
   }
-  return { day, qty, orders: a?.orders ?? 0, revenue, cost, costEstimated: p.costPrice === null, oppDelivery, boost, target, profit, perUnit, status };
+  return { day, qty, orders: a?.orders ?? 0, revenue, cost, costEstimated: p.costPrice === null, oppDelivery, boost, target, spent: real ? spentCents / 100 : null, profit, perUnit, status };
 }
 
 // ───────────── Анхааруулга ─────────────
@@ -589,7 +611,9 @@ async function boostedProfits(): Promise<Map<number, DayProfit>> {
     // Өчигдөр асаалттай байсан бараа = одоо асаалттай ∪ өчигдрийн эхнээс хойш бүүстээ өөрчилсөн (унтраасан ч орно)
     const ids = (await db.$queryRaw<{ id: number }[]>`
       SELECT "productId" AS id FROM "ProductMarketing" WHERE zones > 0
-      UNION SELECT DISTINCT "productId" FROM "BoostEvent" WHERE at >= ${ubDayStart(addDays(k, -1))}`).map((x) => x.id);
+      UNION SELECT DISTINCT "productId" FROM "BoostEvent" WHERE at >= ${ubDayStart(addDays(k, -1))}
+      UNION SELECT DISTINCT COALESCE(c."manualProductId", c."productId") FROM "MetaSpendDay" s JOIN "MetaAdCampaign" c ON c.id = s."campaignId"
+        WHERE s.day = ${dateOnly(addDays(k, -1))} AND s."spendCents" > 0 AND COALESCE(c."manualProductId", c."productId") IS NOT NULL`).map((x) => x.id);
     const map = await yesterdayProfits(ids);
     if (profCache === before) profCache = { at: Date.now(), key: k, map };
     return map;
@@ -602,13 +626,14 @@ async function yesterdayProfits(ids: number[]): Promise<Map<number, DayProfit>> 
   if (!ids.length) return out;
   const cfg = await getConfig();
   const y = addDays(ubDay(), -1);
-  const [products, segs, aggs] = await Promise.all([
+  const [products, segs, aggs, spent] = await Promise.all([
     db.product.findMany({ where: { id: { in: ids } }, select: { id: true, price: true, costPrice: true } }),
     boostSegments(ids, ubDayStart(y).getTime(), ubDayStart(ubDay()).getTime()),
     unitsByDay(y, y, ids),
+    spendByProductDay(ids, y, y),
   ]);
   const am = new Map(aggs.map((a) => [a.productId, a]));
-  for (const p of products) out.set(p.id, profitOf(cfg, p, am.get(p.id), peakBoost(segs.get(p.id), ubDayStart(y).getTime(), ubDayStart(ubDay()).getTime()), y));
+  for (const p of products) out.set(p.id, profitOf(cfg, p, am.get(p.id), peakBoost(segs.get(p.id), ubDayStart(y).getTime(), ubDayStart(ubDay()).getTime()), y, spent.get(`${p.id}|${y}`)));
   return out;
 }
 
@@ -1003,11 +1028,12 @@ export async function evaluation(actor: UserActor, dateIn: unknown) {
   assertView(actor);
   const date = isYmd(dateIn) ? dateIn : addDays(ubDay(), -1);
   const { users, by, ids, d0, d1 } = await evalProducts(date);
-  const [segs, aggs, products, scores, mpages] = await Promise.all([
+  const [segs, aggs, products, scores, mpages, spent] = await Promise.all([
     boostSegments(ids, d0, d1), unitsByDay(date, date, ids),
     db.product.findMany({ where: { id: { in: ids } }, select: { id: true, code: true, name: true } }),
     db.marketingScore.findMany({ where: { date: dateOnly(date) } }),
     db.marketingPage.groupBy({ by: ['userId'], _count: true }),
+    spendByProductDay(ids, date, date),
   ]);
   const pn = new Map(products.map((p) => [p.id, p])); const am = new Map(aggs.map((a) => [a.productId, a]));
   const sm = new Map(scores.map((s) => [s.userId, s])); const pc = new Map(mpages.map((x) => [x.userId, x._count]));
@@ -1016,8 +1042,10 @@ export async function evaluation(actor: UserActor, dateIn: unknown) {
     const items = [...(by.get(u.id) ?? [])].map((pid) => {
       const pk = peakBoost(segs.get(pid), d0, d1);
       const orders = am.get(pid)?.orders ?? 0; // #117: захиалгаар (бөөний нэг захиалга = 1)
-      const expected = pk ? boostTarget({ ...pk, dollar: pk.dollar || 5 }) : 0;
-      return { productId: pid, code: pn.get(pid)?.code ?? '', name: pn.get(pid)?.name ?? '', dollar: pk?.dollar ?? null, zones: pk?.zones ?? 0, expected, orders, cls: classify(orders, expected) };
+      // #231: Meta-гийн бодит зарцуулалттай өдөр — хүлээгдэж буй = зарцуулсан $ (цалинд шууд нөлөөлөхгүй — зөвхөн ангилал)
+      const sc = spent.get(`${pid}|${date}`) ?? 0;
+      const expected = sc > 0 ? spendTarget(sc) : pk ? boostTarget({ ...pk, dollar: pk.dollar || 5 }) : 0;
+      return { productId: pid, code: pn.get(pid)?.code ?? '', name: pn.get(pid)?.name ?? '', dollar: pk?.dollar ?? null, zones: pk?.zones ?? 0, expected, spent: sc > 0 ? sc / 100 : null, orders, cls: classify(orders, expected) };
     }).filter((x) => x.zones > 0 || x.orders > 0).sort((a, b) => b.orders - a.orders);
     const s = sm.get(u.id);
     return {
@@ -1116,11 +1144,11 @@ export async function profitDetail(actor: UserActor, productIdIn: unknown) {
   const cfg = await getConfig();
   const today = ubDay(); const from = addDays(today, -7);
   const now = Date.now();
-  const [segs, aggs, pm] = await Promise.all([boostSegments([id], ubDayStart(from).getTime(), now), unitsByDay(from, today, [id]), db.productMarketing.findUnique({ where: { productId: id } })]);
+  const [segs, aggs, pm, spent] = await Promise.all([boostSegments([id], ubDayStart(from).getTime(), now), unitsByDay(from, today, [id]), db.productMarketing.findUnique({ where: { productId: id } }), spendByProductDay([id], from, today)]);
   const am = new Map(aggs.map((a) => [a.day, a]));
   const days = Array.from({ length: 8 }, (_, i) => addDays(today, -i)).map((d) => {
     const s = ubDayStart(d).getTime(); const e = Math.min(ubDayStart(addDays(d, 1)).getTime(), now);
-    return profitOf(cfg, p, am.get(d), peakBoost(segs.get(id), s, e), d);
+    return profitOf(cfg, p, am.get(d), peakBoost(segs.get(id), s, e), d, spent.get(`${id}|${d}`));
   });
   const unitCost = p.costPrice ?? Math.round((p.price * cfg.costPct) / 100);
   const margin = p.price - unitCost - cfg.oppCost - cfg.deliveryCost;

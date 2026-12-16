@@ -24,9 +24,15 @@ const md = (d: string) => `${Number(d.slice(5, 7))}/${Number(d.slice(8))}`;
 const MetaCtx = createContext<{ managed: boolean; open: (productId: number, name: string) => void }>({ managed: false, open: () => undefined });
 interface MetaBanner {
   enabled: boolean; managed?: boolean; lastOkAt?: string | null; error?: string | null; unknown?: number;
-  totals?: { active: number; products: number; boosts: number; dollars: number };
+  totals?: { active: number; products: number; boosts: number; dollars: number | null };
   accounts?: { id: string; ad: number; name: string; active: number; unknown: number; ok: boolean }[];
+  /** #231: өнөөдөр (одоогоор), өчигдрийн төсөв / зарцуулсан — удирдлагад нийт, маркетингт өөрийн барааных */
+  spend?: { day: string; today: boolean; spend: number; budget: number | null }[]; spendError?: string | null; spendAt?: string | null;
 }
+const usd = (n: number | null | undefined) => (n === null || n === undefined ? '—' : `$${n.toLocaleString('en-US', { maximumFractionDigits: n >= 100 ? 0 : 2 })}`);
+const pct = (spend: number, budget: number | null) => (budget && budget > 0 ? ` (${Math.round((spend / budget) * 100)}%)` : '');
+/** Зорилтын төлөв (захиалга ÷ зарцуулсан $) */
+const goalOf = (orders: number, target: number): Status | null => (target <= 0 ? null : orders >= 1.5 * target ? 'DIAMOND' : orders >= target ? 'GOOD' : orders >= 0.8 * target ? 'LOW' : 'LOSS');
 type MetaInit = { tab: 'unknown' | 'active' | 'skipped'; account?: { id: string; name: string } } | { tab: 'product'; productId: number; name: string };
 const dayTotal = (r: { zones: number; dollar: number; dollarTotal?: number | null }) => (r.zones > 0 ? r.dollarTotal ?? r.zones * (r.dollar || 5) : 0);
 
@@ -109,6 +115,7 @@ export function OutflowClient() {
   const params = useMemo(() => new URLSearchParams({ tab, q: qd, zone, owner, dollar, status, sort, dir, page: String(page) }).toString(), [tab, qd, zone, owner, dollar, status, sort, dir, page]);
   const [meta, setMeta] = useState<MetaBanner | null>(null);
   const [metaDlg, setMetaDlg] = useState<null | MetaInit>(null);
+  const [spendDlg, setSpendDlg] = useState<string | null>(null);
   const load = useCallback(async () => {
     try {
       api<MetaBanner>('/api/meta-ads?view=banner').then(setMeta).catch(() => null);
@@ -162,7 +169,7 @@ export function OutflowClient() {
           </span>
           {meta.totals ? (
             <div data-meta-totals className="flex w-full min-w-0 flex-col gap-1.5 border-t border-line/60 pt-2">
-              <div className="[overflow-wrap:anywhere] font-semibold text-ink">Нийт <b>{meta.totals.active}</b> Active кампанит · <b>{meta.totals.products}</b> бүүсттэй бараа · <b>{meta.totals.boosts}</b> бүүст · <b>${meta.totals.dollars.toLocaleString('en-US')}</b>/өдөр{meta.unknown ? <> · ❓ танигдаагүй {meta.unknown}</> : null}</div>
+              <div className="[overflow-wrap:anywhere] font-semibold text-ink">Нийт <b>{meta.totals.active}</b> Active кампанит · <b>{meta.totals.products}</b> бүүсттэй бараа · <b>{meta.totals.boosts}</b> бүүст{meta.totals.dollars !== null ? <> · төсөв <b>${meta.totals.dollars.toLocaleString('en-US')}</b>/өдөр</> : null}{meta.unknown ? <> · ❓ танигдаагүй {meta.unknown}</> : null}</div>
               <div className="flex min-w-0 flex-wrap gap-1.5">
                 {(meta.accounts ?? []).filter((a) => a.active > 0 || !a.ok).map((a) => (
                   <button key={a.id} type="button" data-meta-acc-chip={a.ad} title={a.id} onClick={() => setMetaDlg({ tab: 'active', account: { id: a.id, name: a.name } })}
@@ -171,6 +178,18 @@ export function OutflowClient() {
                   </button>
                 ))}
               </div>
+            </div>
+          ) : null}
+          {meta.spend?.length ? (
+            <div data-meta-spend className="flex w-full min-w-0 flex-wrap items-center gap-x-3 gap-y-1.5 border-t border-line/60 pt-2 text-ink">
+              <span className="font-semibold">💵 {meta.totals?.dollars === null ? 'Миний барааны зарцуулалт' : 'Бодит зарцуулалт'}:</span>
+              {meta.spend.map((x) => (
+                <button key={x.day} type="button" data-meta-spend-day={x.today ? 'today' : 'yesterday'} onClick={() => setSpendDlg(x.day)} className="min-w-0 rounded-full border border-line bg-surface px-2.5 py-0.5 text-left text-[12.5px] [overflow-wrap:anywhere]">
+                  {x.today ? 'Өнөөдөр (одоогоор)' : 'Өчигдөр'}: {x.budget !== null ? <>төсөв {usd(x.budget)} · </> : null}зарцуулсан <b>{usd(x.spend)}</b>{pct(x.spend, x.budget)}
+                </button>
+              ))}
+              <button type="button" data-meta-spend-open onClick={() => setSpendDlg('')} className="rounded-full border border-line bg-surface px-2.5 py-0.5 text-[12.5px] font-semibold">📅 Өдрөөр харах</button>
+              {meta.spendError ? <span className="w-full text-[12px] text-warn [overflow-wrap:anywhere]">⚠ Зарцуулалт: {meta.spendError}</span> : null}
             </div>
           ) : null}
         </div>
@@ -290,6 +309,7 @@ export function OutflowClient() {
       ) : <p className="text-muted">Ачаалж байна…</p>}
       {hover ? <HoverCard id={hover.id} x={hover.x} y={hover.y} variantId={hover.variantId} label={hover.label} /> : null}
       {metaDlg ? <MetaDialog init={metaDlg} onClose={() => setMetaDlg(null)} onChanged={() => void load()} /> : null}
+      {spendDlg !== null ? <SpendDialog day={spendDlg} onClose={() => setSpendDlg(null)} /> : null}
       {dlg?.k === 'alert' ? <AlertDialog row={dlg.row} onClose={() => setDlg(null)} post={post} /> : null}
       {dlg?.k === 'pageshort' ? <PageShortDialog onClose={() => setDlg(null)} post={post} /> : null}
       {dlg?.k === 'reorder' ? <ReorderDialog row={dlg.row} onClose={() => setDlg(null)} post={post} /> : null}
@@ -583,6 +603,7 @@ function MetaDialog({ init, onClose, onChanged }: { init: MetaInit; onClose: () 
           {account && tab !== 'product' ? <button type="button" data-meta-acc-clear onClick={() => { setAccount(null); setPage(1); }} className="min-w-0 rounded-full border border-line bg-surface px-3 py-1 text-[12.5px] font-semibold [overflow-wrap:anywhere]">{account.name} ✕</button> : null}
           {tab !== 'product' ? <input value={q} onChange={(e) => { setQ(e.target.value); setPage(1); }} placeholder="Кампанит хайх" aria-label="Кампанит хайх" className={clsx(inputCls, 'w-full sm:w-[220px]')} /> : null}
         </div>
+        {tab === 'product' && productId ? <ProductSpend productId={productId} /> : null}
         {!d ? <p className="text-muted">Ачаалж байна…</p> : rows.length === 0 ? <p className="text-muted">{tab === 'unknown' ? 'Танигдаагүй кампанит алга ✓' : tab === 'skipped' ? 'Тоологдоогүй кампанит алга ✓' : 'Кампанит алга'}</p> : (
           <div className="flex min-w-0 flex-col divide-y divide-line rounded-xl border border-line">
             {rows.map((c) => (
@@ -613,6 +634,87 @@ function MetaDialog({ init, onClose, onChanged }: { init: MetaInit; onClose: () 
     </Modal>
   );
 }
+/** #231: нэг барааны сүүлийн 14 хоногийн төсөв / зарцуулсан / захиалга (удирдлага эсвэл хариуцагч) */
+function ProductSpend({ productId }: { productId: number }) {
+  const [d, setD] = useState<{ allowed: boolean; days: { day: string; today: boolean; spend: number; budget: number | null; orders: number; target: number }[] } | null>(null);
+  useEffect(() => { void api<NonNullable<typeof d>>(`/api/meta-ads?view=productSpend&productId=${productId}`).then(setD).catch(() => null); }, [productId]);
+  if (!d || !d.allowed || !d.days.some((x) => x.spend > 0 || x.budget !== null)) return null;
+  return (
+    <div data-product-spend className="overflow-x-auto rounded-xl border border-line">
+      <table className="w-full min-w-[420px] text-[12.5px]">
+        <thead><tr className="bg-surface2 text-[11.5px] text-muted"><th className="px-2 py-1 text-left">Өдөр</th><th className="px-2 text-right">Төсөв</th><th className="px-2 text-right">Зарцуулсан</th><th className="px-2 text-right">Захиалга / зорилт</th></tr></thead>
+        <tbody>{d.days.map((x) => { const g = goalOf(x.orders, x.target); return (
+          <tr key={x.day} className="border-t border-line"><td className="px-2 py-1">{x.today ? 'Өнөөдөр (одоогоор)' : x.day}</td><td className="px-2 text-right">{usd(x.budget)}</td><td className="px-2 text-right font-semibold">{usd(x.spend)}{pct(x.spend, x.budget)}</td>
+            <td className={clsx('px-2 text-right font-bold', g && STATUS[g].cls)}>{x.target ? `${g ? `${STATUS[g].icon} ` : ''}${x.orders}/${x.target}` : x.orders}</td></tr>); })}</tbody>
+      </table>
+    </div>
+  );
+}
+
+interface SpendData {
+  day: string; days: string[]; today: string; isToday: boolean; lead: boolean; total: number; page: number; pages: number; spendAt: string | null; spendError: string | null;
+  rows: { productId: number; code: string; name: string; campaigns: number; spend: number; budget: number | null; orders: number; target: number }[];
+  totals: null | { spend: number; budget: number | null; unknownSpend: number; accounts: { id: string; ad: number; name: string; spend: number; budget: number | null }[] };
+  tzWarn: { ad: number; timezone: string }[];
+}
+/** #231 (эзэн): өдрийн бодит зарцуулалт — нийт, ad account-аар, бараагаар (зорилт = зарцуулсан $) */
+function SpendDialog({ day: day0, onClose }: { day: string; onClose: () => void }) {
+  const [day, setDay] = useState(day0); const [q, setQ] = useState(''); const [qd, setQd] = useState(''); const [page, setPage] = useState(1);
+  const [d, setD] = useState<SpendData | null>(null); const [err, setErr] = useState<string | null>(null);
+  useEffect(() => { const t = setTimeout(() => setQd(q), 300); return () => clearTimeout(t); }, [q]);
+  useEffect(() => {
+    let on = true;
+    void api<SpendData>(`/api/meta-ads?${new URLSearchParams({ view: 'spend', day, q: qd, page: String(page) })}`).then((r) => { if (on) { setD(r); setErr(null); } }).catch((e) => setErr(msg(e)));
+    return () => { on = false; };
+  }, [day, qd, page]);
+  const cur = d?.day ?? day; const idx = d ? d.days.indexOf(cur) : -1;
+  const pick = (x: string) => { setDay(x); setPage(1); };
+  return (
+    <Modal open onClose={onClose} size="xl" title="💵 Бодит зарцуулалт (Meta)" subtitle="Зорилт = зарцуулсан $ (1 захиалга = $1) · зардал = зарцуулсан $ × ханш · өдөр нь ad account-ын цагаар" footer={<Button onClick={onClose}>Хаах</Button>}>
+      <div data-spend-dialog className="flex min-w-0 flex-col gap-3">
+        {err ? <Notice>{err}</Notice> : null}
+        <div className="flex flex-wrap items-center gap-2">
+          <Button size="sm" aria-label="Өмнөх өдөр" disabled={!d || idx >= d.days.length - 1} onClick={() => d && pick(d.days[idx + 1]!)}>‹</Button>
+          <select value={cur} onChange={(e) => pick(e.target.value)} className={inputCls} aria-label="Өдөр" data-spend-day>
+            {(d?.days ?? [cur]).map((x) => <option key={x} value={x}>{x === d?.today ? `${x} · өнөөдөр (одоогоор)` : x}</option>)}
+          </select>
+          <Button size="sm" aria-label="Дараах өдөр" disabled={!d || idx <= 0} onClick={() => d && pick(d.days[idx - 1]!)}>›</Button>
+          <input value={q} onChange={(e) => { setQ(e.target.value); setPage(1); }} placeholder="Код, нэр" aria-label="Бараа хайх" className={clsx(inputCls, 'w-full sm:w-[200px]')} />
+        </div>
+        {d?.isToday ? <Notice tone="warn">Өнөөдөр дуусаагүй — дүн одоогоор (15 минут тутам шинэчлэгдэнэ)</Notice> : null}
+        {d?.spendError ? <Notice tone="warn">⚠ {d.spendError}</Notice> : null}
+        {d?.tzWarn.length ? <Notice tone="warn">{d.tzWarn.map((t) => `AD${t.ad}`).join(', ')} — цагийн бүс {[...new Set(d.tzWarn.map((t) => t.timezone))].join(', ')} (Улаанбаатар биш) — өдөр нь хэдэн цагаар зөрнө</Notice> : null}
+        {d?.totals ? (
+          <div data-spend-totals className="flex min-w-0 flex-col gap-1.5 rounded-xl bg-surface2 p-3 text-[13.5px]">
+            <div className="[overflow-wrap:anywhere]">Нийт: {d.totals.budget !== null ? <>төсөв <b>{usd(d.totals.budget)}</b> · </> : <span className="text-muted">төсөв — (нөхөж уншсан өдөр) · </span>}зарцуулсан <b>{usd(d.totals.spend)}</b>{pct(d.totals.spend, d.totals.budget)}{d.totals.unknownSpend > 0 ? <span className="text-warn"> · ❓ танигдаагүй кампанит {usd(d.totals.unknownSpend)}</span> : null}</div>
+            <div className="flex min-w-0 flex-wrap gap-1.5">
+              {d.totals.accounts.map((a) => <span key={a.id} data-spend-acc={a.ad} className="min-w-0 max-w-full rounded-full border border-line bg-surface px-2.5 py-0.5 text-[12.5px] [overflow-wrap:anywhere]">{a.name}: <b>{usd(a.spend)}</b>{a.budget !== null ? <span className="text-muted"> / {usd(a.budget)}</span> : null}</span>)}
+            </div>
+          </div>
+        ) : null}
+        {!d ? <p className="text-muted">Ачаалж байна…</p> : d.rows.length === 0 ? <p className="text-muted">{d.lead ? 'Энэ өдөр зарцуулалт алга' : 'Таны хариуцсан бараанд энэ өдөр зарцуулалт алга'}</p> : (
+          <div className="flex min-w-0 flex-col divide-y divide-line rounded-xl border border-line">
+            {d.rows.map((r) => { const g = goalOf(r.orders, r.target); return (
+              <div key={r.productId} data-spend-row={r.productId} className="flex min-w-0 flex-col gap-1 p-2.5 text-[13px] sm:flex-row sm:items-start sm:justify-between sm:gap-3">
+                <div className="min-w-0 sm:flex-1 [overflow-wrap:anywhere]"><b>{r.code}</b> {r.name} <span className="text-[12px] text-muted">· {r.campaigns} кампанит</span></div>
+                <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-0.5 tabular-nums sm:shrink-0">
+                  <span className="text-muted">төсөв {usd(r.budget)}</span>
+                  <span>зарцуулсан <b>{usd(r.spend)}</b>{pct(r.spend, r.budget)}</span>
+                  <span className={clsx('font-bold', g && STATUS[g].cls)} title="Захиалга / зорилт (зарцуулсан $)">{g ? `${STATUS[g].icon} ` : ''}{r.orders}/{r.target}</span>
+                </div>
+              </div>); })}
+          </div>
+        )}
+        {d && d.pages > 1 ? (
+          <div className="flex items-center justify-center gap-2 text-[13px]">
+            <Button size="sm" disabled={page <= 1} onClick={() => setPage(page - 1)}>‹</Button><span>{d.page} / {d.pages} · {d.total}</span><Button size="sm" disabled={page >= d.pages} onClick={() => setPage(page + 1)}>›</Button>
+          </div>
+        ) : null}
+      </div>
+    </Modal>
+  );
+}
+
 function ProductPicker({ onPick }: { onPick: (productId: number) => void }) {
   const [q, setQ] = useState(''); const [hits, setHits] = useState<{ id: number; code: string; name: string }[]>([]);
   useEffect(() => {
@@ -705,7 +807,7 @@ interface Profit {
   product: { id: number; code: string; name: string; price: number; costPrice: number | null; unitCost: number; costEstimated: boolean };
   cfg: { oppCost: number; deliveryCost: number; rate: number; costPct: number };
   boost: { dollar: number; zones: number; dollarTotal?: number | null; target: number; dailySpend: number; boostOnAt: string | null }; marginBeforeBoost: number; perOrder: number;
-  days: { day: string; qty: number; orders: number; revenue: number; cost: number; costEstimated: boolean; oppDelivery: number; boost: number; target: number; profit: number; perUnit: number | null; status: Status | null }[];
+  days: { day: string; qty: number; orders: number; revenue: number; cost: number; costEstimated: boolean; oppDelivery: number; boost: number; target: number; spent?: number | null; profit: number; perUnit: number | null; status: Status | null }[];
 }
 /** Эзний дүрэм (#153): бүүст = захиалга бүрт 1$ (ханш); асаалттай мөртлөө 0 захиалга бол зарцуулсан бүтэн дүн. Зорилт = бүүст × $ захиалга. */
 function ProfitDialog({ id, onClose }: { id: number; onClose: () => void }) {
@@ -744,7 +846,7 @@ function ProfitDialog({ id, onClose }: { id: number; onClose: () => void }) {
                 <tr key={x.day} className="border-t border-line"><td className="px-2 py-1.5">{i === 0 ? 'Өнөөдөр (одоог хүртэл)' : x.day}</td><td className="px-2 text-right">{x.qty}</td><td className="px-2 text-right">{x.orders}</td>
                   <td className={clsx('px-2 text-right font-bold', x.status && STATUS[x.status].cls)}>{x.target ? `${x.status ? `${STATUS[x.status].icon} ` : ''}${x.orders}/${x.target}` : '—'}</td>
                   <td className="px-2 text-right">{money(x.revenue)}</td><td className="px-2 text-right">{money(x.cost)}</td><td className="px-2 text-right">{money(x.oppDelivery)}</td>
-                  <td className="px-2 text-right" title={x.target && !x.orders ? 'Захиалга гараагүй — өдөрт зарцуулсан бүтэн дүн' : x.target ? `${x.orders} захиалга × $1` : undefined}>{money(x.boost)}{x.target && !x.orders ? ' (зарцуулсан)' : ''}</td>
+                  <td className="px-2 text-right" title={x.spent != null ? `Meta-гийн бодит зарцуулалт $${x.spent} × ханш` : x.target && !x.orders ? 'Захиалга гараагүй — өдөрт зарцуулсан бүтэн дүн' : x.target ? `${x.orders} захиалга × $1` : undefined}>{money(x.boost)}{x.spent != null ? <span className="block text-[11.5px] text-muted">Meta {usd(x.spent)}</span> : x.target && !x.orders ? ' (зарцуулсан)' : ''}</td>
                   <td className={clsx('px-2 text-right font-bold', x.profit < 0 && 'text-bad-ink')}>{money(x.profit)}</td><td className={clsx('px-2 text-right font-bold', (x.perUnit ?? 0) < 0 && 'text-bad-ink')}>{money(x.perUnit)}</td></tr>
               ))}</tbody>
             </table>
@@ -905,7 +1007,7 @@ function EvalDialog({ onClose }: { onClose: () => void }) {
   );
 }
 interface EvalRow { userId: string; name: string; pages: number; boostCount: number; orderCount: number; excellent: number; good: number; poor: number; canScore: boolean;
-  items: { productId: number; code: string; name: string; dollar: number | null; zones: number; expected: number; orders: number; cls: string }[];
+  items: { productId: number; code: string; name: string; dollar: number | null; zones: number; expected: number; spent?: number | null; orders: number; cls: string }[];
   score: { score: number | null; salaryAmount: number | null; note: string; scoredByName: string; updatedAt: string } | null }
 function EvalTab({ date }: { date: string }) {
   const [d, setD] = useState<{ rows: EvalRow[] } | null>(null); const [err, setErr] = useState<string | null>(null); const [ok, setOk] = useState<string | null>(null);
@@ -927,7 +1029,7 @@ function EvalCard({ r, date, onSaved, onErr }: { r: EvalRow; date: string; onSav
       <div className="flex flex-wrap items-baseline justify-between gap-2"><b className="[overflow-wrap:anywhere] text-[15px]">{r.name}</b><span className="text-[12.5px] text-muted">{r.pages} пэйж · {r.boostCount} бүүст · {r.orderCount} захиалга · маш сайн {r.excellent} · сайн {r.good} · муу {r.poor}</span></div>
       {r.items.map((i) => (
         <div key={i.productId} className="flex min-w-0 items-center justify-between gap-2 text-[13px]">
-          <span className="min-w-0 [overflow-wrap:anywhere]">{i.name} <span className="text-muted">({i.zones} × ${i.dollar ?? '—'} → {i.expected})</span></span>
+          <span className="min-w-0 [overflow-wrap:anywhere]">{i.name} <span className="text-muted">({i.spent != null ? `зарцуулсан ${usd(i.spent)}` : `${i.zones} × $${i.dollar ?? '—'}`} → {i.expected})</span></span>
           <span className="flex shrink-0 items-center gap-2"><b>{i.orders}</b><Badge tone={CLS[i.cls]?.tone}>{CLS[i.cls]?.l}</Badge></span>
         </div>
       ))}

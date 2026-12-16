@@ -7,7 +7,7 @@ import { ubDateTime } from '@/lib/format';
 
 /** #230: Meta Ads-аас бүүст автоматаар унших (зөвхөн уншина) — Супер админ */
 interface Acc { id: string; ad: number }
-interface AccStatus { id: string; ad: number; ok: boolean; name?: string; currency?: string; campaigns?: number; active?: number; matched?: number; unknown?: number; error?: string }
+interface AccStatus { id: string; ad: number; ok: boolean; name?: string; currency?: string; timezone?: string; campaigns?: number; active?: number; matched?: number; unknown?: number; error?: string }
 interface S {
   enabled: boolean; accounts: Acc[]; tokenSet: boolean; tokenHint: string | null; managed: boolean; unknown: number;
   status: { lastRunAt?: string; lastOkAt?: string; error?: string | null; accounts?: AccStatus[] };
@@ -76,7 +76,7 @@ export function MetaAdsSettings() {
             <div data-meta-test-result className="flex min-w-0 flex-col gap-1 rounded-xl bg-surface2 p-3 text-[13px]">
               {test.map((a) => (
                 <div key={a.id} className="[overflow-wrap:anywhere]">
-                  <b>AD{a.ad}</b> · {a.id} · {a.ok ? `✅ ${a.name ?? ''} (${a.currency}) — Active ${a.active ?? 0}, танигдсан ${a.matched ?? 0}, танигдаагүй ${a.unknown ?? 0}` : <span className="text-bad">⚠ {a.name ? `${a.name}: ` : ''}{a.error}</span>}
+                  <b>AD{a.ad}</b> · {a.id} · {a.ok ? `✅ ${a.name ?? ''} (${a.currency}) — Active ${a.active ?? 0}, танигдсан ${a.matched ?? 0}, танигдаагүй ${a.unknown ?? 0}${a.timezone ? ` · цаг ${a.timezone}` : ''}${a.timezone && a.timezone !== 'Asia/Ulaanbaatar' ? ' ⚠ Улаанбаатар биш — өдрийн зарцуулалт хэдэн цагаар зөрнө' : ''}` : <span className="text-bad">⚠ {a.name ? `${a.name}: ` : ''}{a.error}</span>}
                 </div>
               ))}
               <div className="text-muted">Шалгах нь юуг ч өөрчлөхгүй. Зөв бол «Автомат асаах» дарна.</div>
