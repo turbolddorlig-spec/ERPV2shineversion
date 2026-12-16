@@ -22,7 +22,12 @@ const inputCls = 'h-10 min-w-0 rounded-[10px] border border-line bg-surface px-2
 const md = (d: string) => `${Number(d.slice(5, 7))}/${Number(d.slice(8))}`;
 /** #230: бүүст Meta-гаас автоматаар (гараар засахгүй) — нүд дарахад тухайн барааны кампанит-ууд */
 const MetaCtx = createContext<{ managed: boolean; open: (productId: number, name: string) => void }>({ managed: false, open: () => undefined });
-interface MetaBanner { enabled: boolean; managed?: boolean; lastOkAt?: string | null; error?: string | null; unknown?: number }
+interface MetaBanner {
+  enabled: boolean; managed?: boolean; lastOkAt?: string | null; error?: string | null; unknown?: number;
+  totals?: { active: number; products: number; boosts: number; dollars: number };
+  accounts?: { id: string; ad: number; name: string; active: number; unknown: number; ok: boolean }[];
+}
+type MetaInit = { tab: 'unknown' | 'active' | 'skipped'; account?: { id: string; name: string } } | { tab: 'product'; productId: number; name: string };
 const dayTotal = (r: { zones: number; dollar: number; dollarTotal?: number | null }) => (r.zones > 0 ? r.dollarTotal ?? r.zones * (r.dollar || 5) : 0);
 
 type Status = 'DIAMOND' | 'GOOD' | 'LOW' | 'LOSS';
@@ -103,7 +108,7 @@ export function OutflowClient() {
   useEffect(() => { const t = setTimeout(() => setQd(q), 300); return () => clearTimeout(t); }, [q]);
   const params = useMemo(() => new URLSearchParams({ tab, q: qd, zone, owner, dollar, status, sort, dir, page: String(page) }).toString(), [tab, qd, zone, owner, dollar, status, sort, dir, page]);
   const [meta, setMeta] = useState<MetaBanner | null>(null);
-  const [metaDlg, setMetaDlg] = useState<null | { tab: 'unknown' | 'active' } | { tab: 'product'; productId: number; name: string }>(null);
+  const [metaDlg, setMetaDlg] = useState<null | MetaInit>(null);
   const load = useCallback(async () => {
     try {
       api<MetaBanner>('/api/meta-ads?view=banner').then(setMeta).catch(() => null);
@@ -155,6 +160,19 @@ export function OutflowClient() {
             <button type="button" data-meta-unknown onClick={() => setMetaDlg({ tab: 'unknown' })} className={clsx('rounded-full border px-3 py-1 font-bold', meta.unknown ? 'border-warn/40 bg-warn-soft text-warn' : 'border-line bg-surface')}>❓ Танигдаагүй кампанит ({meta.unknown ?? 0})</button>
             <button type="button" data-meta-all onClick={() => setMetaDlg({ tab: 'active' })} className="rounded-full border border-line bg-surface px-3 py-1 font-semibold">Бүх Active кампанит</button>
           </span>
+          {meta.totals ? (
+            <div data-meta-totals className="flex w-full min-w-0 flex-col gap-1.5 border-t border-line/60 pt-2">
+              <div className="[overflow-wrap:anywhere] font-semibold text-ink">Нийт <b>{meta.totals.active}</b> Active кампанит · <b>{meta.totals.products}</b> бүүсттэй бараа · <b>{meta.totals.boosts}</b> бүүст · <b>${meta.totals.dollars.toLocaleString('en-US')}</b>/өдөр{meta.unknown ? <> · ❓ танигдаагүй {meta.unknown}</> : null}</div>
+              <div className="flex min-w-0 flex-wrap gap-1.5">
+                {(meta.accounts ?? []).filter((a) => a.active > 0 || !a.ok).map((a) => (
+                  <button key={a.id} type="button" data-meta-acc-chip={a.ad} title={a.id} onClick={() => setMetaDlg({ tab: 'active', account: { id: a.id, name: a.name } })}
+                    className={clsx('min-w-0 max-w-full rounded-full border px-2.5 py-0.5 text-left text-[12.5px] [overflow-wrap:anywhere]', a.ok ? 'border-line bg-surface text-ink' : 'border-bad/40 bg-bad-soft text-bad-ink')}>
+                    {a.name} · <b>{a.ok ? a.active : '⚠'}</b>{a.unknown ? <span className="text-warn"> (❓{a.unknown})</span> : null}
+                  </button>
+                ))}
+              </div>
+            </div>
+          ) : null}
         </div>
       ) : null}
       {d ? (
@@ -517,7 +535,7 @@ function AlertDialog({ row, onClose, post }: { row: Row; onClose: () => void; po
   );
 }
 
-interface MetaRow { id: string; name: string; ad: number; active: boolean; dollar: number | null; note: string | null; manual: boolean; linkedByName: string | null; seenAt: string; product: { id: number; code: string; name: string; stopped: boolean } | null }
+interface MetaRow { id: string; name: string; ad: number; account: string; reason: string | null; active: boolean; dollar: number | null; note: string | null; manual: boolean; linkedByName: string | null; seenAt: string; product: { id: number; code: string; name: string; stopped: boolean } | null }
 const noteText = (n: string | null) => {
   if (!n) return '';
   if (n === 'nocode') return 'Нэрийн төгсгөлд код алга';
@@ -525,20 +543,21 @@ const noteText = (n: string | null) => {
   return k === 'ambiguous' ? `${code} — ${cnt} бараа таарч байна` : `${code} кодтой бараа ERP-д алга`;
 };
 /** #230: Meta-гийн кампанит-ууд — танигдаагүйг гараар холбох, барааны кампанит-ууд ($ тус бүрээр) */
-function MetaDialog({ init, onClose, onChanged }: { init: { tab: 'unknown' | 'active' } | { tab: 'product'; productId: number; name: string }; onClose: () => void; onChanged: () => void }) {
+function MetaDialog({ init, onClose, onChanged }: { init: MetaInit; onClose: () => void; onChanged: () => void }) {
   const [tab, setTab] = useState(init.tab);
+  const [account, setAccount] = useState(init.tab !== 'product' ? init.account ?? null : null);
   const [q, setQ] = useState(''); const [qd, setQd] = useState(''); const [page, setPage] = useState(1);
-  const [d, setD] = useState<{ rows: MetaRow[]; total: number; page: number; pages: number; unknown: number } | null>(null);
+  const [d, setD] = useState<{ rows: MetaRow[]; total: number; page: number; pages: number; unknown: number; skipped: number } | null>(null);
   const [err, setErr] = useState<string | null>(null); const [ok, setOk] = useState<string | null>(null);
   const [pick, setPick] = useState<MetaRow | null>(null);
   useEffect(() => { const t = setTimeout(() => setQd(q), 300); return () => clearTimeout(t); }, [q]);
   const productId = init.tab === 'product' ? init.productId : null;
   const load = useCallback(async () => {
     try {
-      const sp = new URLSearchParams({ view: 'campaigns', tab, q: qd, page: String(page), ...(productId && tab === 'product' ? { productId: String(productId) } : {}) });
+      const sp = new URLSearchParams({ view: 'campaigns', tab, q: qd, page: String(page), ...(productId && tab === 'product' ? { productId: String(productId) } : {}), ...(account && tab !== 'product' ? { account: account.id } : {}) });
       setD(await api<NonNullable<typeof d>>(`/api/meta-ads?${sp}`)); setErr(null);
     } catch (e) { setErr(msg(e)); }
-  }, [tab, qd, page, productId]);
+  }, [tab, qd, page, productId, account]);
   useEffect(() => { void load(); }, [load]);
   const link = async (c: MetaRow, pid: number | null) => {
     try { await api('/api/meta-ads', { method: 'POST', json: { action: 'link', campaignId: c.id, productId: pid } }); setOk(pid ? 'Холбогдлоо — бүүст шинэчлэгдлээ' : 'Гараар холбосныг арилгалаа'); setPick(null); await load(); onChanged(); }
@@ -548,27 +567,30 @@ function MetaDialog({ init, onClose, onChanged }: { init: { tab: 'unknown' | 'ac
   const act = rows.filter((r) => r.active);
   const total = act.reduce((s, r) => s + (r.dollar ?? 0), 0);
   return (
-    <Modal open onClose={onClose} size="xl" title={init.tab === 'product' && tab === 'product' ? `📣 Meta кампанит · ${init.name}` : '📣 Meta кампанит'}
-      subtitle={tab === 'product' ? (act.length ? `${act.length} бүүст · ${act.map((r) => (r.dollar === null ? '$?' : `$${r.dollar}`)).join(' + ')} = $${Math.round(total * 100) / 100}/өдөр` : 'Одоо Active кампанит алга') : 'Нэрийн төгсгөлийн кодоор танина (жишээ «… sushi maker 0260»). Танигдаагүйг нэг удаа холбоход дараа нь өөрөө.'}
+    <Modal open onClose={onClose} size="xl" title={init.tab === 'product' && tab === 'product' ? `📣 Meta кампанит · ${init.name}` : `📣 Meta кампанит${account ? ` · ${account.name}` : ''}`}
+      subtitle={tab === 'product' ? (act.length ? `${act.length} бүүст · ${act.map((r) => (r.dollar === null ? '$?' : `$${r.dollar}`)).join(' + ')} = $${Math.round(total * 100) / 100}/өдөр` : 'Одоо Active кампанит алга')
+        : tab === 'skipped' ? 'Meta дээр асаалттай ч Ads Manager-ийн «Active» биш тул бүүстэд тоологдоогүй — шалтгаан нь доор'
+        : 'Нэрийн төгсгөлийн кодоор танина (жишээ «… sushi maker 0260»). Танигдаагүйг нэг удаа холбоход дараа нь өөрөө.'}
       footer={<Button onClick={onClose}>Хаах</Button>}>
       <div data-meta-dialog className="flex min-w-0 flex-col gap-3">
         {err ? <Notice>{err}</Notice> : null}{ok ? <Notice tone="ok">{ok}</Notice> : null}
         <div className="flex flex-wrap items-center gap-2">
           <div className="flex gap-1 overflow-x-auto rounded-xl bg-surface2 p-1">
-            {([...(init.tab === 'product' ? [['product', 'Энэ бараа']] : []), ['unknown', `❓ Танигдаагүй${d ? ` (${d.unknown})` : ''}`], ['active', 'Бүх Active']] as [typeof tab, string][]).map(([k, l]) => (
+            {([...(init.tab === 'product' ? [['product', 'Энэ бараа']] : []), ['unknown', `❓ Танигдаагүй${d ? ` (${d.unknown})` : ''}`], ['active', 'Бүх Active'], ['skipped', `⏸ Тоологдоогүй${d ? ` (${d.skipped})` : ''}`]] as [typeof tab, string][]).map(([k, l]) => (
               <button key={k} type="button" onClick={() => { setTab(k); setPage(1); }} className={clsx('shrink-0 rounded-lg px-3 py-1.5 text-[13px] font-semibold', tab === k ? 'bg-surface text-ink shadow-sm' : 'text-muted')}>{l}</button>
             ))}
           </div>
+          {account && tab !== 'product' ? <button type="button" data-meta-acc-clear onClick={() => { setAccount(null); setPage(1); }} className="min-w-0 rounded-full border border-line bg-surface px-3 py-1 text-[12.5px] font-semibold [overflow-wrap:anywhere]">{account.name} ✕</button> : null}
           {tab !== 'product' ? <input value={q} onChange={(e) => { setQ(e.target.value); setPage(1); }} placeholder="Кампанит хайх" aria-label="Кампанит хайх" className={clsx(inputCls, 'w-full sm:w-[220px]')} /> : null}
         </div>
-        {!d ? <p className="text-muted">Ачаалж байна…</p> : rows.length === 0 ? <p className="text-muted">{tab === 'unknown' ? 'Танигдаагүй кампанит алга ✓' : 'Кампанит алга'}</p> : (
+        {!d ? <p className="text-muted">Ачаалж байна…</p> : rows.length === 0 ? <p className="text-muted">{tab === 'unknown' ? 'Танигдаагүй кампанит алга ✓' : tab === 'skipped' ? 'Тоологдоогүй кампанит алга ✓' : 'Кампанит алга'}</p> : (
           <div className="flex min-w-0 flex-col divide-y divide-line rounded-xl border border-line">
             {rows.map((c) => (
               <div key={c.id} data-meta-campaign={c.id} className="flex min-w-0 flex-col gap-1.5 p-2.5 text-[13px]">
                 <div className="flex min-w-0 flex-wrap items-start justify-between gap-2">
                   <div className="min-w-0 flex-1">
                     <div className="[overflow-wrap:anywhere] font-semibold">{c.name}</div>
-                    <div className="[overflow-wrap:anywhere] text-[12px] text-muted">AD{c.ad} · {c.active ? <b className="text-ok-ink">Active</b> : 'Унтарсан'} · {c.dollar === null ? 'төсөв тодорхойгүй' : `$${c.dollar}/өдөр`}</div>
+                    <div className="[overflow-wrap:anywhere] text-[12px] text-muted">{c.account} · {c.active ? <b className="text-ok-ink">Active</b> : <span className="font-semibold text-warn">{c.reason ?? 'Унтарсан'}</span>}{c.active ? ` · ${c.dollar === null ? 'төсөв тодорхойгүй' : `$${c.dollar}/өдөр`}` : ''}</div>
                   </div>
                   <div className="flex shrink-0 flex-wrap gap-1.5">
                     <Button size="sm" data-meta-pick onClick={() => setPick(pick?.id === c.id ? null : c)}>{c.product ? 'Өөр бараа' : '🔗 Бараа сонгох'}</Button>

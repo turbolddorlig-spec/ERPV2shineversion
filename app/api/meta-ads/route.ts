@@ -13,7 +13,7 @@ export async function GET(req: NextRequest) {
     const g = (k: string) => sp.get(k) ?? undefined;
     switch (g('view') ?? 'banner') {
       case 'banner': return json(await S.metaBanner(ctx.actor));
-      case 'campaigns': return json(await S.metaCampaigns(ctx.actor, { tab: g('tab'), q: g('q'), page: Number(g('page') ?? 1), productId: g('productId') }));
+      case 'campaigns': return json(await S.metaCampaigns(ctx.actor, { tab: g('tab'), q: g('q'), page: Number(g('page') ?? 1), productId: g('productId'), account: g('account') }));
       case 'settings': return json(await S.getMetaAdsSettings(ctx.actor));
       default: throw notFound();
     }

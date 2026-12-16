@@ -134,7 +134,7 @@ const q = (path: string, params: Record<string, string>) => {
   return u.toString();
 };
 
-interface RawAdset { effective_status?: string; daily_budget?: string; lifetime_budget?: string; start_time?: string; end_time?: string }
+interface RawAdset { effective_status?: string; daily_budget?: string; lifetime_budget?: string; start_time?: string; end_time?: string; ads?: { data?: { effective_status?: string }[] } }
 interface RawCampaign { id: string; name?: string; effective_status?: string; daily_budget?: string; lifetime_budget?: string; start_time?: string; stop_time?: string; adsets?: { data?: RawAdset[] } }
 
 /** Өдрийн төсөв (цент): өдрийн төсөв, эсвэл нийт төсөв ÷ хоног */
@@ -144,22 +144,40 @@ function perDay(daily?: string, life?: string, start?: string, end?: string): nu
   if (life && l > 0 && start && end) { const days = Math.max(1, Math.round((Date.parse(end) - Date.parse(start)) / 86_400_000)); return Math.round(l / days); }
   return null;
 }
-/** Кампанит идэвхтэй эсэх (кампанит ACTIVE + дор хаяж 1 ACTIVE ad set) ба өдрийн төсөв */
-export function campaignState(c: RawCampaign): { active: boolean; cents: number | null } {
-  const ads = (c.adsets?.data ?? []).filter((a) => a.effective_status === 'ACTIVE');
-  if (c.effective_status !== 'ACTIVE' || !ads.length) return { active: false, cents: null };
+/** Тоологдоогүй шалтгаан (#230c): Ads Manager-ийн «Active»-тай адил */
+export type InactiveReason = 'PAUSED' | 'NO_ADSET' | 'SCHEDULED' | 'ENDED' | 'NO_ADS';
+export const REASON_TEXT: Record<InactiveReason | 'OFF', string> = {
+  PAUSED: 'Кампанит унтарсан', NO_ADSET: 'Ad set бүгд унтарсан', SCHEDULED: 'Ad set хараахан эхлээгүй', ENDED: 'Ad set-ийн хугацаа дууссан',
+  NO_ADS: 'Зар бүгд унтарсан / зөвшөөрөгдөөгүй', OFF: 'Ads Manager дээр унтарсан',
+};
+/**
+ * Кампанит идэвхтэй эсэх — #230c (эзэн): Ads Manager-ийн «Active»-тай адил:
+ * кампанит ACTIVE + дор хаяж 1 ad set ACTIVE, хугацаа нь өнөөдрийг хамарсан (эхэлсэн, дуусаагүй), дотор нь дор хаяж 1 ACTIVE зар.
+ * Төсөв = кампанитынх (CBO), эсвэл зөвхөн ийм ad set-үүдийн нийлбэр.
+ */
+export function campaignState(c: RawCampaign, now = Date.now()): { active: boolean; cents: number | null; reason: InactiveReason | null } {
+  if (c.effective_status !== 'ACTIVE') return { active: false, cents: null, reason: 'PAUSED' };
+  const on = (c.adsets?.data ?? []).filter((a) => a.effective_status === 'ACTIVE');
+  if (!on.length) return { active: false, cents: null, reason: 'NO_ADSET' };
+  const started = on.filter((a) => !a.start_time || Date.parse(a.start_time) <= now);
+  if (!started.length) return { active: false, cents: null, reason: 'SCHEDULED' };
+  const live = started.filter((a) => !a.end_time || Date.parse(a.end_time) > now);
+  if (!live.length) return { active: false, cents: null, reason: 'ENDED' };
+  // Зарын жагсаалт ирээгүй (хуучин хариу) бол ad set-ийг идэвхтэй гэж үзнэ
+  const ok = live.filter((a) => !a.ads || (a.ads.data ?? []).some((x) => x.effective_status === 'ACTIVE'));
+  if (!ok.length) return { active: false, cents: null, reason: 'NO_ADS' };
   const cbo = perDay(c.daily_budget, c.lifetime_budget, c.start_time, c.stop_time);
-  if (cbo !== null) return { active: true, cents: cbo };
-  const parts = ads.map((a) => perDay(a.daily_budget, a.lifetime_budget, a.start_time, a.end_time)).filter((x): x is number => x !== null);
-  return { active: true, cents: parts.length ? parts.reduce((s, x) => s + x, 0) : null };
+  if (cbo !== null) return { active: true, cents: cbo, reason: null };
+  const parts = ok.map((a) => perDay(a.daily_budget, a.lifetime_budget, a.start_time, a.end_time)).filter((x): x is number => x !== null);
+  return { active: true, cents: parts.length ? parts.reduce((sum, x) => sum + x, 0) : null, reason: null };
 }
 
 async function fetchAccount(acc: MetaAccount, token: string) {
   const info = await graphGet(q(acc.id, { fields: 'name,currency,account_status' }), token) as { name?: string; currency?: string };
   const out: RawCampaign[] = [];
   let url: string | null = q(`${acc.id}/campaigns`, {
-    fields: 'id,name,effective_status,daily_budget,lifetime_budget,start_time,stop_time,adsets.limit(100){effective_status,daily_budget,lifetime_budget,start_time,end_time}',
-    effective_status: '["ACTIVE"]', limit: '100',
+    fields: 'id,name,effective_status,daily_budget,lifetime_budget,start_time,stop_time,adsets.limit(100){effective_status,daily_budget,lifetime_budget,start_time,end_time,ads.limit(50){effective_status}}',
+    effective_status: '["ACTIVE"]', limit: '50',
   });
   for (let i = 0; url && i < 50; i++) {
     const j = await graphGet(url, token) as { data?: RawCampaign[]; paging?: { next?: string } };
@@ -191,7 +209,7 @@ export async function syncMetaAds(opts: { force?: boolean } = {}): Promise<{ ran
         try {
           const r = await fetchAccount(acc, token);
           if (r.currency !== 'USD') { accounts.push({ id: acc.id, ad: acc.ad, ok: false, name: r.name, currency: r.currency, error: `Валют ${r.currency || '?'} — зөвхөн USD account-ыг бөглөнө` }); continue; }
-          accounts.push({ id: acc.id, ad: acc.ad, ok: true, name: r.name, currency: r.currency, campaigns: r.campaigns.length });
+          accounts.push({ id: acc.id, ad: acc.ad, ok: true, name: r.name, currency: r.currency, campaigns: r.campaigns.filter((c) => campaignState(c).active).length });
           fetched.push({ acc, campaigns: r.campaigns });
         } catch (e) {
           // Түлхүүр, сүлжээ, хязгаар — бүхэлдээ зогсооно (хагас уншаад бараа унтраахгүй). Account-ын эрх / дугаар буруу — тэр account-ыг л алгасна.
@@ -218,7 +236,7 @@ export async function syncMetaAds(opts: { force?: boolean } = {}): Promise<{ ran
           seen.push(String(c.id));
           await tx.$executeRaw`
             INSERT INTO "MetaAdCampaign" (id, "accountId", "adNumber", name, status, active, "dailyCents", "productId", "matchNote", "seenAt", "updatedAt")
-            VALUES (${String(c.id)}, ${acc.id}, ${acc.ad}, ${name}, ${s.active ? 'ACTIVE' : 'NO_ADSET'}, ${s.active}, ${s.cents}, ${m.productId}, ${m.note}, ${now}, ${now})
+            VALUES (${String(c.id)}, ${acc.id}, ${acc.ad}, ${name}, ${s.active ? 'ACTIVE' : s.reason}, ${s.active}, ${s.cents}, ${m.productId}, ${m.note}, ${now}, ${now})
             ON CONFLICT (id) DO UPDATE SET "accountId" = EXCLUDED."accountId", "adNumber" = EXCLUDED."adNumber", name = EXCLUDED.name, status = EXCLUDED.status,
               active = EXCLUDED.active, "dailyCents" = EXCLUDED."dailyCents", "productId" = EXCLUDED."productId", "matchNote" = EXCLUDED."matchNote",
               "seenAt" = EXCLUDED."seenAt", "updatedAt" = EXCLUDED."updatedAt"`;
@@ -366,18 +384,38 @@ async function unknownCount() {
   return db.metaAdCampaign.count({ where: { active: true, productId: null, manualProductId: null, accountId: { in: ok } } });
 }
 
-/** Барааны гарцын дээрх төлөв: автомат эсэх, сүүлд уншсан, алдаа, танигдаагүй тоо */
+/**
+ * Барааны гарцын дээрх төлөв: автомат эсэх, сүүлд уншсан, алдаа, танигдаагүй тоо;
+ * #230c (эзэн): нийт Active кампанит, бүүсттэй бараа, бүүст, өдрийн доллар + ad account тус бүрээр (жинхэнэ нэрээр)
+ */
 export async function metaBanner(actor: UserActor) {
   assertView(actor);
   const cfg = await readCfg();
   if (!cfg.enabled) return { enabled: false as const };
   const [st, managed, unknown] = await Promise.all([readStatus(), metaManaged(), unknownCount()]);
-  return { enabled: true as const, managed, lastOkAt: st.lastOkAt ?? null, error: st.error ?? null, unknown };
+  const ok = st.okAccounts ?? [];
+  const [byAcc, linked] = ok.length ? await Promise.all([
+    db.$queryRaw<{ accountId: string; active: number; unknown: number }[]>`
+      SELECT "accountId", count(*)::int AS active, count(*) FILTER (WHERE "productId" IS NULL AND "manualProductId" IS NULL)::int AS unknown
+      FROM "MetaAdCampaign" WHERE active AND "accountId" = ANY(${ok}) GROUP BY 1`,
+    db.$queryRaw<{ products: number; boosts: number; cents: bigint | null }[]>`
+      SELECT count(DISTINCT COALESCE("manualProductId", "productId"))::int AS products, count(*)::int AS boosts, sum("dailyCents") AS cents
+      FROM "MetaAdCampaign" WHERE active AND "accountId" = ANY(${ok}) AND COALESCE("manualProductId", "productId") IS NOT NULL`,
+  ]) : [[], [{ products: 0, boosts: 0, cents: null }]];
+  const am = new Map(byAcc.map((a) => [a.accountId, a]));
+  const names = new Map((st.accounts ?? []).map((a) => [a.id, a.name ?? '']));
+  const accounts = cfg.accounts.map((a) => ({ id: a.id, ad: a.ad, name: names.get(a.id) || `AD${a.ad}`, active: am.get(a.id)?.active ?? 0, unknown: am.get(a.id)?.unknown ?? 0, ok: ok.includes(a.id) }));
+  const l = linked[0] ?? { products: 0, boosts: 0, cents: null };
+  return {
+    enabled: true as const, managed, lastOkAt: st.lastOkAt ?? null, error: st.error ?? null, unknown,
+    totals: { active: accounts.reduce((x, a) => x + a.active, 0), products: l.products, boosts: l.boosts, dollars: Math.round(Number(l.cents ?? 0) / 100) },
+    accounts,
+  };
 }
 
 const PAGE = 50;
-/** tab: unknown (Танигдаагүй) | active (бүх Active) | product (нэг барааны кампанит-ууд) */
-export async function metaCampaigns(actor: UserActor, p: { tab?: string; q?: string; page?: number; productId?: unknown }) {
+/** tab: unknown (Танигдаагүй) | active (бүх Active) | skipped (#230c: Meta-д асаалттай ч Ads Manager-ийн «Active» биш) | product (нэг барааны кампанит-ууд); account — нэг ad account */
+export async function metaCampaigns(actor: UserActor, p: { tab?: string; q?: string; page?: number; productId?: unknown; account?: string }) {
   assertView(actor);
   const st = await readStatus();
   const ok = st.okAccounts ?? [];
@@ -386,10 +424,13 @@ export async function metaCampaigns(actor: UserActor, p: { tab?: string; q?: str
     const pid = Number(p.productId);
     if (!Number.isInteger(pid) || pid <= 0) throw badRequest('Бараа буруу');
     where.OR = [{ manualProductId: pid }, { manualProductId: null, productId: pid }];
+  } else if (p.tab === 'skipped') {
+    where.active = false; where.status = { in: ['NO_ADSET', 'SCHEDULED', 'ENDED', 'NO_ADS'] };
   } else {
     where.active = true;
     if (p.tab !== 'active') { where.productId = null; where.manualProductId = null; }
   }
+  if (p.account && ok.includes(p.account)) where.accountId = p.account;
   const qq = String(p.q ?? '').trim().slice(0, 60);
   if (qq) where.name = { contains: qq, mode: 'insensitive' };
   const total = await db.metaAdCampaign.count({ where });
@@ -399,10 +440,13 @@ export async function metaCampaigns(actor: UserActor, p: { tab?: string; q?: str
   const pids = [...new Set(rows.map((r) => r.manualProductId ?? r.productId).filter((x): x is number => !!x))];
   const prods = pids.length ? await db.product.findMany({ where: { id: { in: pids } }, select: { id: true, code: true, name: true, status: true } }) : [];
   const pm = new Map(prods.map((x) => [x.id, x]));
+  const names = new Map((st.accounts ?? []).map((a) => [a.id, a.name ?? '']));
+  const skipped = await db.metaAdCampaign.count({ where: { accountId: { in: ok }, active: false, status: { in: ['NO_ADSET', 'SCHEDULED', 'ENDED', 'NO_ADS'] } } });
   return {
+    skipped,
     rows: rows.map((r) => {
       const pid = r.manualProductId ?? r.productId; const pr = pid ? pm.get(pid) : undefined;
-      return { id: r.id, name: r.name, ad: r.adNumber, active: r.active, dollar: r.dailyCents === null ? null : Math.round(r.dailyCents) / 100, note: r.matchNote, manual: r.manualProductId !== null, linkedByName: r.linkedByName,
+      return { id: r.id, name: r.name, ad: r.adNumber, account: names.get(r.accountId) || `AD${r.adNumber}`, active: r.active, reason: r.active ? null : REASON_TEXT[r.status as InactiveReason] ?? REASON_TEXT.OFF, dollar: r.dailyCents === null ? null : Math.round(r.dailyCents) / 100, note: r.matchNote, manual: r.manualProductId !== null, linkedByName: r.linkedByName,
         seenAt: r.seenAt, product: pr ? { id: pr.id, code: pr.code, name: pr.name, stopped: pr.status !== 'ACTIVE' } : null };
     }),
     total, page, pages, unknown: await unknownCount(), lastOkAt: st.lastOkAt ?? null,

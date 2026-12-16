@@ -29,7 +29,7 @@ async function err(p: Promise<unknown>, status: number) {
 }
 
 const TOKEN = 'EAAtest' + 'x'.repeat(40);
-type Camp = { id: string; name: string; effective_status?: string; daily_budget?: string; adsets?: { effective_status: string; daily_budget?: string }[] };
+type Camp = { id: string; name: string; effective_status?: string; daily_budget?: string; adsets?: { effective_status: string; daily_budget?: string; start_time?: string; end_time?: string; ads?: { data: { effective_status: string }[] } }[] };
 let accounts: Record<string, { currency: string; campaigns: Camp[] }> = {};
 let calls: { url: string; auth: string | null }[] = [];
 let down = false;
@@ -73,6 +73,10 @@ beforeEach(async () => {
       { id: 'c6', name: 'white - нүүрний тос TUS0259', daily_budget: '700' },
       { id: 'c7', name: 'black - нэргүй кампанит', daily_budget: '500' },
       { id: 'c8', name: 'ad set бүгд зогссон 0183', daily_budget: '500', adsets: [{ effective_status: 'PAUSED' }] },
+      // #230c: Ads Manager-ийн «Active» биш — тоологдохгүй
+      { id: 'c9', name: 'хугацаа дууссан 0204', daily_budget: '500', adsets: [{ effective_status: 'ACTIVE', end_time: '2020-01-01T00:00:00+0800' }] },
+      { id: 'c10', name: 'зар бүгд зогссон 0204', daily_budget: '500', adsets: [{ effective_status: 'ACTIVE', ads: { data: [{ effective_status: 'PAUSED' }, { effective_status: 'DISAPPROVED' }] } }] },
+      { id: 'c11', name: 'ирээдүйд эхлэх 0204', daily_budget: '500', adsets: [{ effective_status: 'ACTIVE', start_time: '2099-01-01T00:00:00+0800' }] },
     ] },
   };
   calls = []; down = false;
@@ -99,12 +103,26 @@ describe('#230 нэрээс код таних (цэвэр функц)', () => {
     expect(M.matchCode('x 0300', idx)).toEqual({ productId: 8, note: null });
     expect(M.matchCode('x 9999', idx)).toEqual({ productId: null, note: 'notfound:9999' });
     expect(M.matchCode('x бараа', idx)).toEqual({ productId: null, note: 'nocode' });
-    expect(M.campaignState({ id: 'a', effective_status: 'ACTIVE', daily_budget: '1500', adsets: { data: [{ effective_status: 'ACTIVE' }] } })).toEqual({ active: true, cents: 1500 });
-    expect(M.campaignState({ id: 'a', effective_status: 'ACTIVE', adsets: { data: [{ effective_status: 'ACTIVE', daily_budget: '500' }, { effective_status: 'ACTIVE', daily_budget: '700' }] } })).toEqual({ active: true, cents: 1200 });
+    expect(M.campaignState({ id: 'a', effective_status: 'ACTIVE', daily_budget: '1500', adsets: { data: [{ effective_status: 'ACTIVE' }] } })).toEqual({ active: true, cents: 1500, reason: null });
+    expect(M.campaignState({ id: 'a', effective_status: 'ACTIVE', adsets: { data: [{ effective_status: 'ACTIVE', daily_budget: '500' }, { effective_status: 'ACTIVE', daily_budget: '700' }] } })).toEqual({ active: true, cents: 1200, reason: null });
     expect(M.campaignState({ id: 'a', effective_status: 'ACTIVE', daily_budget: '500', adsets: { data: [{ effective_status: 'PAUSED' }] } }).active).toBe(false);
     expect(M.campaignState({ id: 'a', effective_status: 'PAUSED', daily_budget: '500', adsets: { data: [{ effective_status: 'ACTIVE' }] } }).active).toBe(false);
+    // #230c: Ads Manager-ийн «Active»-тай адил — хугацаа, зар
+    const now = Date.parse('2026-12-17T12:00:00+0800');
+    const st = (adsets: object[]) => M.campaignState({ id: 'a', effective_status: 'ACTIVE', adsets: { data: adsets } } as never, now);
+    expect(st([{ effective_status: 'ACTIVE', daily_budget: '500', end_time: '2026-12-10T00:00:00+0800' }])).toMatchObject({ active: false, reason: 'ENDED' });
+    expect(st([{ effective_status: 'ACTIVE', daily_budget: '500', start_time: '2026-12-20T00:00:00+0800' }])).toMatchObject({ active: false, reason: 'SCHEDULED' });
+    expect(st([{ effective_status: 'ACTIVE', daily_budget: '500', ads: { data: [{ effective_status: 'PAUSED' }] } }])).toMatchObject({ active: false, reason: 'NO_ADS' });
+    expect(st([{ effective_status: 'PAUSED', daily_budget: '500' }])).toMatchObject({ active: false, reason: 'NO_ADSET' });
+    expect(M.campaignState({ id: 'a', effective_status: 'PAUSED' }, now)).toMatchObject({ active: false, reason: 'PAUSED' });
+    // Дууссан / зар унтарсан ad set-ийн төсөв нийлбэрт орохгүй
+    expect(st([
+      { effective_status: 'ACTIVE', daily_budget: '500', start_time: '2026-12-01T00:00:00+0800', end_time: '2026-12-31T00:00:00+0800', ads: { data: [{ effective_status: 'ACTIVE' }] } },
+      { effective_status: 'ACTIVE', daily_budget: '900', end_time: '2026-12-10T00:00:00+0800' },
+      { effective_status: 'ACTIVE', daily_budget: '700', ads: { data: [{ effective_status: 'PAUSED' }] } },
+    ])).toEqual({ active: true, cents: 500, reason: null });
     // Нийт төсөв (10 хоног × $10)
-    expect(M.campaignState({ id: 'a', effective_status: 'ACTIVE', lifetime_budget: '10000', start_time: '2026-12-01T00:00:00+0800', stop_time: '2026-12-11T00:00:00+0800', adsets: { data: [{ effective_status: 'ACTIVE' }] } })).toEqual({ active: true, cents: 1000 });
+    expect(M.campaignState({ id: 'a', effective_status: 'ACTIVE', lifetime_budget: '10000', start_time: '2026-12-01T00:00:00+0800', stop_time: '2026-12-11T00:00:00+0800', adsets: { data: [{ effective_status: 'ACTIVE' }] } })).toEqual({ active: true, cents: 1000, reason: null });
   });
 });
 
@@ -157,7 +175,17 @@ describe('#230 Meta Ads тохиргоо, унших, бүүст', () => {
     expect(unk.rows.find((x) => x.id === 'c5')!.note).toBe('ambiguous:0259:2');
     const one = await M.metaCampaigns(mk, { tab: 'product', productId: pid.GSHOPY0260 });
     expect(one.rows.map((x) => x.dollar).sort((a, b) => a! - b!)).toEqual([5, 15, 19]);
-    expect(await M.metaBanner(mk)).toMatchObject({ enabled: true, managed: true, unknown: 2 });
+    // #230c: нийт ба account тус бүрээр
+    const bn = await M.metaBanner(mk);
+    expect(bn).toMatchObject({ enabled: true, managed: true, unknown: 2, totals: { active: 7, products: 3, boosts: 5, dollars: 61 } });
+    expect((bn as { accounts: unknown[] }).accounts).toEqual([{ id: 'act_111111', ad: 1, name: 'Account act_111111', active: 7, unknown: 2, ok: true }]);
+    // Тоологдоогүй (Meta-д асаалттай ч Ads Manager-ийн Active биш) — шалтгаантай
+    const sk = await M.metaCampaigns(mk, { tab: 'skipped' });
+    expect(Object.fromEntries(sk.rows.map((x) => [x.id, x.reason]))).toEqual({ c8: 'Ad set бүгд унтарсан', c9: 'Ad set-ийн хугацаа дууссан', c10: 'Зар бүгд унтарсан / зөвшөөрөгдөөгүй', c11: 'Ad set хараахан эхлээгүй' });
+    expect(sk.skipped).toBe(4);
+    expect((await M.metaCampaigns(mk, { tab: 'active', account: 'act_111111' })).total).toBe(7);
+    expect((await M.metaCampaigns(mk, { tab: 'active', account: 'act_999' })).total).toBe(7); // танихгүй account — шүүхгүй
+    expect((await M.metaCampaigns(mk, { tab: 'active' })).rows[0]!.account).toBe('Account act_111111');
     // Зорилт = нийт өдрийн доллар
     expect((await OF.profitDetail(sa, pid.GSHOPY0260)).boost).toMatchObject({ zones: 3, dollarTotal: 39, target: 39 });
     expect(OF.boostTarget({ zones: 3, dollar: 13, dollarTotal: 39 })).toBe(39);
