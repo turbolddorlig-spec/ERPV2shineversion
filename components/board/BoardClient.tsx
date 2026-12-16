@@ -71,6 +71,7 @@ function BoardView({ boardId }: { boardId: number }) {
   const [err, setErr] = useState<string | null>(null);
   const [open, setOpen] = useState<number | null>(null);
   const [archive, setArchive] = useState(false);
+  const [viewers, setViewers] = useState<Column | null>(null);
   const [active, setActive] = useState<{ type: 'card'; card: CardSummary } | { type: 'column'; col: Column } | null>(null);
   const [composer, setComposer] = useState<{ columnId: number; files: File[] } | null>(null);
   const hovered = useRef<number | null>(null);
@@ -187,6 +188,7 @@ function BoardView({ boardId }: { boardId: number }) {
 
   if (!d) return err ? <Notice>{err}</Notice> : <p className="py-10 text-center text-muted">Ачаалж байна…</p>;
   const edit = d.rights.edit;
+  const colEdit = d.rights.columns;
   return (
     <>
       <div className="flex flex-wrap items-center gap-2 text-[12.5px] text-muted">
@@ -200,15 +202,15 @@ function BoardView({ boardId }: { boardId: number }) {
           <div className="flex items-start gap-3">
             <SortableContext items={d.columns.map((c) => cid(c.id))} strategy={horizontalListSortingStrategy}>
               {d.columns.map((c) => (
-                <ColumnView key={c.id} col={c} edit={edit} price={d.rights.price}
+                <ColumnView key={c.id} col={c} edit={edit} colEdit={colEdit} price={d.rights.price} onViewers={() => setViewers(c)}
                   onHover={() => { hovered.current = c.id; }} onOpen={setOpen} onMore={() => void loadMore(c)}
                   composer={composer?.columnId === c.id ? composer : null}
                   onComposer={(v) => setComposer(v ? { columnId: c.id, files: v.files } : null)}
                   onCreated={() => void load()} call={call} setErr={setErr} />
               ))}
             </SortableContext>
-            {edit ? <AddColumn boardId={d.id} call={call} /> : null}
-            {!d.columns.length && !edit ? <p className="py-6 text-muted">Самбар хоосон байна.</p> : null}
+            {colEdit ? <AddColumn boardId={d.id} call={call} /> : null}
+            {!d.columns.length && !colEdit ? <p className="py-6 text-muted">Танд харагдах багана алга.</p> : null}
           </div>
         </div>
         <DragOverlay>
@@ -217,17 +219,18 @@ function BoardView({ boardId }: { boardId: number }) {
         </DragOverlay>
       </DndContext>
       {open !== null ? <CardDialog cardId={open} columns={d.columns.map((c) => ({ id: c.id, name: c.name }))} onClose={() => setOpen(null)} onChanged={() => void load()} /> : null}
+      {viewers ? <ViewersDialog col={viewers} onClose={() => setViewers(null)} onSaved={() => { setViewers(null); void load(); }} /> : null}
       {archive ? <ArchiveDialog boardId={d.id} edit={edit} price={d.rights.price} onClose={() => setArchive(false)} onChanged={() => void load()} onOpen={(id) => { setArchive(false); setOpen(id); }} /> : null}
     </>
   );
 }
 
-function ColumnView({ col, edit, price, onHover, onOpen, onMore, composer, onComposer, onCreated, call, setErr }: {
-  col: Column; edit: boolean; price: boolean; onHover: () => void; onOpen: (id: number) => void; onMore: () => void;
+function ColumnView({ col, edit, colEdit, price, onViewers, onHover, onOpen, onMore, composer, onComposer, onCreated, call, setErr }: {
+  col: Column; edit: boolean; colEdit: boolean; price: boolean; onViewers: () => void; onHover: () => void; onOpen: (id: number) => void; onMore: () => void;
   composer: { files: File[] } | null; onComposer: (v: { files: File[] } | null) => void; onCreated: () => void;
   call: (fn: () => Promise<unknown>) => Promise<void>; setErr: (s: string | null) => void;
 }) {
-  const s = useSortable({ id: cid(col.id), data: { type: 'column' }, disabled: !edit });
+  const s = useSortable({ id: cid(col.id), data: { type: 'column' }, disabled: !colEdit });
   const [rename, setRename] = useState<string | null>(null);
   const style = { transform: CSS.Translate.toString(s.transform), transition: s.transition };
   const onScroll = (e: React.UIEvent<HTMLDivElement>) => {
@@ -241,18 +244,24 @@ function ColumnView({ col, edit, price, onHover, onOpen, onMore, composer, onCom
   return (
     <section ref={s.setNodeRef} style={style} onMouseEnter={onHover} data-board-column={col.id}
       className={clsx('flex max-h-[calc(100dvh-210px)] min-h-[120px] w-[272px] shrink-0 flex-col rounded-[14px] border border-line bg-surface2', s.isDragging && 'opacity-40')}>
-      <header className={clsx('flex items-start gap-1 px-3 pb-1 pt-2.5', edit && 'cursor-grab active:cursor-grabbing')} {...(edit ? { ...s.attributes, ...s.listeners } : {})}>
+      <header className={clsx('flex items-start gap-1 px-3 pb-1 pt-2.5', colEdit && 'cursor-grab active:cursor-grabbing')} {...(colEdit ? { ...s.attributes, ...s.listeners } : {})}>
         {rename !== null ? (
           <input autoFocus value={rename} onChange={(e) => setRename(e.target.value)} onBlur={() => void saveName()}
             onKeyDown={(e) => { if (e.key === 'Enter') (e.target as HTMLInputElement).blur(); if (e.key === 'Escape') setRename(null); }}
             onPointerDown={(e) => e.stopPropagation()} aria-label="Баганын нэр" data-column-rename
             className="h-8 min-w-0 flex-1 rounded-lg border border-accent bg-surface px-2 text-[13.5px] font-bold" />
         ) : (
-          <h3 className="min-w-0 flex-1 whitespace-pre-wrap py-1 text-[13.5px] font-bold [overflow-wrap:anywhere]" onDoubleClick={() => edit && setRename(col.name)}>{col.name}</h3>
+          <h3 className="min-w-0 flex-1 whitespace-pre-wrap py-1 text-[13.5px] font-bold [overflow-wrap:anywhere]" onDoubleClick={() => colEdit && setRename(col.name)}>{col.name}</h3>
         )}
         <span className="shrink-0 py-1 text-[12px] font-semibold text-muted tabular-nums" data-column-total>{col.total}</span>
-        {edit ? <ColumnMenu col={col} onRename={() => setRename(col.name)} call={call} setErr={setErr} /> : null}
+        {colEdit ? <ColumnMenu col={col} onRename={() => setRename(col.name)} onViewers={col.viewers ? onViewers : undefined} call={call} setErr={setErr} /> : null}
       </header>
+      {col.viewers ? (
+        <button type="button" onClick={onViewers} data-column-viewers={col.viewers.length}
+          className="mx-2 mb-1 rounded-lg px-1.5 py-1 text-left text-[11.5px] font-semibold text-muted hover:bg-surface [overflow-wrap:anywhere]">
+          {col.viewers.length ? `👁 ${col.viewers.map((v) => v.name).join(', ')}` : '🔒 Зөвхөн та харна — хүн сонгох'}
+        </button>
+      ) : null}
       <div className="flex min-h-[8px] flex-1 flex-col gap-2 overflow-y-auto px-2 pb-1" onScroll={onScroll} data-column-cards>
         <SortableContext items={col.cards.map((k) => kid(k.id))} strategy={verticalListSortingStrategy}>
           {col.cards.map((k) => <CardItem key={k.id} card={k} edit={edit} price={price} onOpen={() => onOpen(k.id)} />)}
@@ -264,7 +273,7 @@ function ColumnView({ col, edit, price, onHover, onOpen, onMore, composer, onCom
   );
 }
 
-function ColumnMenu({ col, onRename, call, setErr }: { col: Column; onRename: () => void; call: (fn: () => Promise<unknown>) => Promise<void>; setErr: (s: string | null) => void }) {
+function ColumnMenu({ col, onRename, onViewers, call, setErr }: { col: Column; onRename: () => void; onViewers?: () => void; call: (fn: () => Promise<unknown>) => Promise<void>; setErr: (s: string | null) => void }) {
   const [open, setOpen] = useState(false);
   return (
     <div className="relative shrink-0" onPointerDown={(e) => e.stopPropagation()}>
@@ -272,6 +281,7 @@ function ColumnMenu({ col, onRename, call, setErr }: { col: Column; onRename: ()
       {open ? (
         <div className="absolute right-0 top-9 z-20 flex w-48 flex-col rounded-xl border border-line bg-surface p-1 text-[13px] shadow-pop" onMouseLeave={() => setOpen(false)}>
           <button type="button" className="rounded-lg px-3 py-2 text-left hover:bg-surface2" onClick={() => { setOpen(false); onRename(); }}>✏️ Нэр солих</button>
+          {onViewers ? <button type="button" data-column-viewers-menu className="rounded-lg px-3 py-2 text-left hover:bg-surface2" onClick={() => { setOpen(false); onViewers(); }}>👁 Хэнд харагдах</button> : null}
           <button type="button" data-column-remove className="rounded-lg px-3 py-2 text-left text-bad-ink hover:bg-bad-soft" onClick={() => {
             setOpen(false);
             if (col.total) { setErr(`«${col.name}» баганад ${col.total} карт байна — эхлээд өөр багана руу зөөнө үү`); return; }
@@ -415,6 +425,46 @@ function ArchiveDialog({ boardId, edit, price, onClose, onChanged, onOpen }: { b
             <Button size="sm" disabled={page >= pages} onClick={() => setPage(page + 1)}>›</Button>
           </div>
         ) : null}
+      </div>
+    </Modal>
+  );
+}
+
+const ROLE_LABEL: Record<string, string> = { PURCHASER: 'Бараа захиалга', MARKETING: 'Маркетинг', MARKETING_LEAD: 'Ахлах маркетинг', WAREHOUSE: 'Агуулах', ADMIN: 'Админ' };
+
+/** #229b: «👁 Хэнд харагдах» — Супер админ багана бүрт хүмүүсийг сонгоно (Супер админ үргэлж харна) */
+function ViewersDialog({ col, onClose, onSaved }: { col: Column; onClose: () => void; onSaved: () => void }) {
+  const [d, setD] = useState<{ users: { id: string; name: string; roles: string[] }[]; selected: string[] } | null>(null);
+  const [sel, setSel] = useState<Set<string>>(new Set());
+  const [q, setQ] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState<string | null>(null);
+  useEffect(() => {
+    api<NonNullable<typeof d>>('/api/board/columns', { method: 'POST', json: { action: 'viewers', columnId: col.id } })
+      .then((r) => { setD(r); setSel(new Set(r.selected)); }).catch((e) => setErr(msg(e)));
+  }, [col.id]);
+  const save = async () => {
+    setBusy(true); setErr(null);
+    try { await api('/api/board/columns', { method: 'POST', json: { action: 'setViewers', columnId: col.id, userIds: [...sel] } }); onSaved(); } catch (e) { setErr(msg(e)); } finally { setBusy(false); }
+  };
+  const list = (d?.users ?? []).filter((u) => !q.trim() || u.name.toLowerCase().includes(q.trim().toLowerCase()));
+  const toggle = (id: string) => setSel((p) => { const n = new Set(p); if (n.has(id)) n.delete(id); else n.add(id); return n; });
+  return (
+    <Modal open onClose={onClose} title={`👁 «${col.name}» хэнд харагдах`} subtitle="Сонгосон хүмүүс энэ баганыг харж, карт нэмж, засна. Та (Супер админ) үргэлж харна."
+      footer={<div className="flex gap-2"><Button variant="primary" loading={busy} disabled={!d} onClick={() => void save()} data-viewers-save>Хадгалах ({sel.size})</Button><Button variant="ghost" onClick={onClose}>Болих</Button></div>}>
+      <div className="flex flex-col gap-2 p-4" data-viewers-dialog>
+        {err ? <Notice>{err}</Notice> : null}
+        <input type="search" value={q} onChange={(e) => setQ(e.target.value)} placeholder="Нэрээр хайх…" aria-label="Хайх" className="h-10 rounded-[10px] border border-line bg-surface px-3 text-[13.5px]" />
+        {!d ? <p className="py-6 text-center text-muted">Ачаалж байна…</p> : null}
+        {d && !d.users.length ? <p className="py-4 text-[13px] text-muted">Сонгох хүн алга. Хэрэглэгч хуудсанд «Бараа захиалгын ажилтан», «Маркетинг», «Агуулах» гэх мэт роль өгнө.</p> : null}
+        <div className="flex max-h-[50vh] flex-col overflow-y-auto">
+          {list.map((u) => (
+            <label key={u.id} className="flex cursor-pointer items-start gap-2.5 rounded-lg px-2 py-2 hover:bg-surface2" data-viewer-user>
+              <input type="checkbox" checked={sel.has(u.id)} onChange={() => toggle(u.id)} className="mt-0.5 h-4 w-4 shrink-0" />
+              <span className="min-w-0 flex-1 text-[13.5px] [overflow-wrap:anywhere]"><b>{u.name}</b> <span className="text-[12px] text-muted">· {u.roles.map((r) => ROLE_LABEL[r]).filter(Boolean).join(', ')}</span></span>
+            </label>
+          ))}
+        </div>
       </div>
     </Modal>
   );

@@ -36,16 +36,40 @@ async function myShopId(actor: UserActor): Promise<number | null> {
   return s?.id ?? null;
 }
 
-/** Энэ хэрэглэгч энэ самбарт юу хийж чадах вэ */
-async function rights(actor: UserActor, b: BoardRef) {
+/** Баганад сонгож болох хүмүүс (самбар хуудас нээх эрхтэй роль). Супер админ үргэлж бүгдийг харна */
+const VIEWER_ROLES: Role[] = ['PURCHASER', 'MARKETING', 'MARKETING_LEAD', 'WAREHOUSE', 'ADMIN'];
+
+interface Rights { view: boolean; edit: boolean; price: boolean; receipt: boolean; columns: boolean; cols: Set<number> | null }
+
+/** Компанийн самбарт энэ хэрэглэгчид сонгогдсон баганууд */
+async function myColumns(actor: UserActor, boardId: number) {
+  const v = await db.boardColumnViewer.findMany({ where: { userId: actor.id, column: { boardId, archivedAt: null } }, select: { columnId: true } });
+  return new Set(v.map((x) => x.columnId));
+}
+
+/**
+ * Энэ хэрэглэгч энэ самбарт юу хийж чадах вэ.
+ * Компанийн самбар (#229b, эзэн): Супер админ бүгдийг; бусад нь зөвхөн тэдэнд сонгогдсон баганыг харж, засна (cols).
+ * Багана нэмэх/засах/хүн сонгох — Супер админ. Үнэ — Супер админ, бараа захиалгын ажилтан.
+ * Нийлүүлэгчийн самбар: нийлүүлэгч өөрийнхөө, Супер админ засна; Админ, Агуулах харна.
+ */
+async function rights(actor: UserActor, b: BoardRef): Promise<Rights> {
   const r = actor.roles;
+  if (b.key === 'company') {
+    if (has(r, SA)) return { view: true, edit: true, price: true, receipt: canOperateStock(r), columns: true, cols: null };
+    const cols = await myColumns(actor, b.id);
+    const view = cols.size > 0;
+    return { view, edit: view, price: view && r.includes('PURCHASER'), receipt: view && canOperateStock(r), columns: false, cols };
+  }
   const shop = b.shopId !== null ? await myShopId(actor) : null;
   const own = b.shopId !== null && shop === b.shopId;
-  const company = b.key === 'company';
-  const edit = has(r, SA) || (company && r.includes('PURCHASER')) || own;
+  const edit = has(r, SA) || own;
   const view = edit || has(r, VIEW_ALL);
-  return { view, edit, price: edit, receipt: view && canOperateStock(r) };
+  return { view, edit, price: edit, receipt: view && canOperateStock(r), columns: edit, cols: null };
 }
+const colOk = (x: Rights, columnId: number) => x.cols === null || x.cols.has(columnId);
+/** Клиентэд: cols (Set) биш */
+const pub = (x: Rights) => ({ view: x.view, edit: x.edit, price: x.price, receipt: x.receipt, columns: x.columns });
 
 async function boardOf(boardId: number): Promise<BoardRef> {
   const b = await db.board.findUnique({ where: { id: boardId }, select: { id: true, key: true, shopId: true } });
@@ -53,10 +77,11 @@ async function boardOf(boardId: number): Promise<BoardRef> {
   return b;
 }
 
-async function need(actor: UserActor, b: BoardRef, what: 'view' | 'edit') {
+async function need(actor: UserActor, b: BoardRef, what: 'view' | 'edit' | 'columns') {
   const x = await rights(actor, b);
   if (!x.view) throw forbidden('Энэ самбарыг харах эрхгүй');
   if (what === 'edit' && !x.edit) throw forbidden('Энэ самбарыг засах эрхгүй');
+  if (what === 'columns' && !x.columns) throw forbidden('Баганыг Супер админ нэмж, засна');
   return x;
 }
 
@@ -98,7 +123,7 @@ export async function boardsFor(actor: UserActor) {
   }
   out.sort((a, b) => (a.kind === b.kind ? a.name.localeCompare(b.name) : a.kind === 'company' ? -1 : 1));
   const all = has(actor.roles, [...SA, 'ADMIN', 'WAREHOUSE', ...MARKETING]);
-  if (!out.length && !all) throw forbidden('Танд самбар байхгүй');
+  if (!out.length && !all) throw forbidden('Танд харагдах багана одоогоор алга — Супер админ сонгож өгнө');
   return { boards: out, all };
 }
 
@@ -126,18 +151,21 @@ const activeCards = (columnId: number) => ({ columnId, archivedAt: null });
 export async function getBoard(actor: UserActor, boardId: number) {
   const b = await boardOf(boardId);
   const x = await need(actor, b, 'view');
-  const [cols, rev] = await Promise.all([
+  const [all, rev] = await Promise.all([
     db.boardColumn.findMany({ where: { boardId, archivedAt: null }, orderBy: [{ position: 'asc' }, { id: 'asc' }] }),
     db.board.findUniqueOrThrow({ where: { id: boardId }, select: { rev: true } }),
   ]);
+  const cols = all.filter((c) => colOk(x, c.id));
+  // Супер админд: багана бүр хэнд харагдах (компанийн самбар)
+  const viewers = b.key === 'company' && x.columns ? await columnViewerNames(cols.map((c) => c.id)) : null;
   const columns = await Promise.all(cols.map(async (c) => {
     const [cards, total] = await Promise.all([
       db.boardCard.findMany({ where: activeCards(c.id), orderBy: [{ position: 'asc' }, { id: 'asc' }], take: CARDS_PAGE, include: cardInclude }),
       db.boardCard.count({ where: activeCards(c.id) }),
     ]);
-    return { id: c.id, name: c.name, total, cards: cards.map((k) => cardView(k, x.price)) };
+    return { id: c.id, name: c.name, total, cards: cards.map((k) => cardView(k, x.price)), ...(viewers ? { viewers: viewers.get(c.id) ?? [] } : {}) };
   }));
-  return { id: b.id, rev: rev.rev, rights: x, columns };
+  return { id: b.id, rev: rev.rev, rights: pub(x), company: b.key === 'company', columns };
 }
 
 /** Баганын дараагийн картууд (доош гүйлгэхэд) */
@@ -145,6 +173,7 @@ export async function columnCards(actor: UserActor, columnId: number, offset: nu
   const col = await db.boardColumn.findUnique({ where: { id: columnId } });
   if (!col) throw notFound('Багана олдсонгүй');
   const x = await need(actor, await boardOf(col.boardId), 'view');
+  if (col.archivedAt || !colOk(x, col.id)) throw forbidden('Энэ баганыг харах эрхгүй');
   const skip = Math.max(0, Math.min(Number(offset) || 0, 1_000_000));
   const cards = await db.boardCard.findMany({ where: activeCards(columnId), orderBy: [{ position: 'asc' }, { id: 'asc' }], skip, take: CARDS_PAGE, include: cardInclude });
   return { cards: cards.map((k) => cardView(k, x.price)) };
@@ -161,7 +190,7 @@ export async function boardRev(actor: UserActor, boardId: number) {
 
 export async function addColumn(actor: UserActor, input: { boardId?: unknown; name?: unknown }) {
   const b = await boardOf(cleanId(input.boardId, 'Самбар'));
-  await need(actor, b, 'edit');
+  await need(actor, b, 'columns');
   const name = cleanName(input.name);
   return inTx(async (tx) => {
     await lockBoard(tx, b.id);
@@ -175,12 +204,56 @@ export async function addColumn(actor: UserActor, input: { boardId?: unknown; na
   });
 }
 
-async function columnFor(actor: UserActor, columnId: unknown) {
+/** what: 'columns' — багана өөрөө (нэр, байр, устгах, хүн); 'edit' — тэр баганад карт нэмэх */
+async function columnFor(actor: UserActor, columnId: unknown, what: 'columns' | 'edit' = 'columns') {
   const col = await db.boardColumn.findUnique({ where: { id: cleanId(columnId, 'Багана') } });
   if (!col || col.archivedAt) throw notFound('Багана олдсонгүй');
   const b = await boardOf(col.boardId);
-  await need(actor, b, 'edit');
-  return { col, b };
+  const x = await need(actor, b, what);
+  if (!colOk(x, col.id)) throw forbidden('Энэ баганыг харах эрхгүй');
+  return { col, b, x };
+}
+
+async function columnViewerNames(columnIds: number[]) {
+  const rows = columnIds.length ? await db.boardColumnViewer.findMany({ where: { columnId: { in: columnIds } } }) : [];
+  const users = rows.length ? await db.user.findMany({ where: { id: { in: [...new Set(rows.map((r) => r.userId))] } }, select: { id: true, name: true } }) : [];
+  const un = new Map(users.map((u) => [u.id, u.name]));
+  const out = new Map<number, { id: string; name: string }[]>();
+  for (const r of rows) { const a = out.get(r.columnId) ?? []; a.push({ id: r.userId, name: un.get(r.userId) ?? '?' }); out.set(r.columnId, a); }
+  for (const a of out.values()) a.sort((p, q) => p.name.localeCompare(q.name));
+  return out;
+}
+
+/** «👁 Хэнд харагдах»: сонгож болох хүмүүс + одоо сонгогдсон (Супер админ, компанийн самбар) */
+export async function columnViewers(actor: UserActor, columnId: unknown) {
+  const { col, b } = await columnFor(actor, columnId);
+  if (b.key !== 'company') throw badRequest('Зөвхөн компанийн самбарын баганад');
+  const [users, sel] = await Promise.all([
+    db.user.findMany({ where: { isActive: true, roles: { hasSome: VIEWER_ROLES }, NOT: { roles: { has: 'SUPER_ADMIN' } } }, select: { id: true, name: true, roles: true }, orderBy: { name: 'asc' } }),
+    db.boardColumnViewer.findMany({ where: { columnId: col.id }, select: { userId: true } }),
+  ]);
+  return { column: { id: col.id, name: col.name }, users, selected: sel.map((x) => x.userId) };
+}
+
+export async function setColumnViewers(actor: UserActor, input: { columnId?: unknown; userIds?: unknown }) {
+  const { col, b } = await columnFor(actor, input.columnId);
+  if (b.key !== 'company') throw badRequest('Зөвхөн компанийн самбарын баганад');
+  const ids = Array.isArray(input.userIds) ? [...new Set((input.userIds as unknown[]).map(String))].slice(0, 500) : [];
+  const ok = ids.length ? await db.user.findMany({ where: { id: { in: ids }, isActive: true, roles: { hasSome: VIEWER_ROLES } }, select: { id: true, name: true } }) : [];
+  if (ok.length !== ids.length) throw badRequest('Сонгосон хүмүүсийн зарим нь самбар ашиглах эрхгүй байна');
+  const before = await db.boardColumnViewer.findMany({ where: { columnId: col.id }, select: { userId: true } });
+  const prev = new Set(before.map((x) => x.userId));
+  const added = ok.filter((u) => !prev.has(u.id)).map((u) => u.name);
+  const removedIds = [...prev].filter((id) => !ids.includes(id));
+  if (!added.length && !removedIds.length) return { ok: true };
+  const removed = (await db.user.findMany({ where: { id: { in: removedIds } }, select: { name: true } })).map((u) => u.name);
+  await inTx(async (tx) => {
+    await tx.boardColumnViewer.deleteMany({ where: { columnId: col.id, userId: { notIn: ids } } });
+    if (ids.length) await tx.boardColumnViewer.createMany({ data: ids.map((userId) => ({ columnId: col.id, userId, addedByName: actor.name })), skipDuplicates: true });
+    await bump(tx, b.id);
+    await writeAudit(actor, 'board.column_viewers', 'BoardColumn', String(col.id), { column: col.name, added, removed }, tx, ['board']);
+  });
+  return { ok: true };
 }
 
 export async function renameColumn(actor: UserActor, input: { columnId?: unknown; name?: unknown }) {
@@ -264,8 +337,7 @@ function cardFields(input: Record<string, unknown>, price: boolean) {
 }
 
 export async function addCard(actor: UserActor, input: Record<string, unknown>) {
-  const { col, b } = await columnFor(actor, input.columnId);
-  const x = await rights(actor, b);
+  const { col, b, x } = await columnFor(actor, input.columnId, 'edit');
   const d = cardFields(input, x.price);
   const title = String(d.title ?? '');
   if (!title && !input.withImage) throw badRequest('Картын нэр бичнэ үү (эсвэл зураг Ctrl+V)');
@@ -289,9 +361,12 @@ async function cardFor(actor: UserActor, cardId: unknown, what: 'view' | 'edit')
   const card = await db.boardCard.findUnique({ where: { id: cleanId(cardId, 'Карт') } });
   if (!card) throw notFound('Карт олдсонгүй');
   const b = await boardOf(card.boardId);
-  // Маркетинг «Бүх бараа»-аас картыг нээж харна (үнэгүй, засахгүй)
-  if (what === 'view' && has(actor.roles, MARKETING) && !(await rights(actor, b)).view) return { card, b, x: { view: true, edit: false, price: false, receipt: false } };
+  // Маркетинг «Бүх бараа»-аас нийлүүлэгчийн картыг нээж харна (үнэгүй, засахгүй)
+  if (what === 'view' && b.key !== 'company' && has(actor.roles, MARKETING) && !(await rights(actor, b)).view) {
+    return { card, b, x: { view: true, edit: false, price: false, receipt: false, columns: false, cols: null } as Rights };
+  }
   const x = await need(actor, b, what);
+  if (!colOk(x, card.columnId)) throw forbidden('Энэ картыг харах эрхгүй');
   return { card, b, x };
 }
 
@@ -317,10 +392,11 @@ export async function updateCard(actor: UserActor, cardId: unknown, input: Recor
 }
 
 export async function moveCard(actor: UserActor, input: { cardId?: unknown; columnId?: unknown; index?: unknown }) {
-  const { card, b } = await cardFor(actor, input.cardId, 'edit');
+  const { card, b, x } = await cardFor(actor, input.cardId, 'edit');
   if (card.archivedAt) throw conflict('Карт архивлагдсан байна');
   const to = await db.boardColumn.findUnique({ where: { id: cleanId(input.columnId, 'Багана') } });
   if (!to || to.archivedAt || to.boardId !== b.id) throw badRequest('Багана буруу');
+  if (!colOk(x, to.id)) throw forbidden('Энэ баганыг харах эрхгүй');
   const index = Number(input.index);
   if (!Number.isInteger(index) || index < 0) throw badRequest('Байрлал буруу');
   await inTx(async (tx) => {
@@ -340,7 +416,7 @@ export async function moveCard(actor: UserActor, input: { cardId?: unknown; colu
 }
 
 export async function archiveCard(actor: UserActor, cardId: unknown, archived: boolean) {
-  const { card, b } = await cardFor(actor, cardId, 'edit');
+  const { card, b, x } = await cardFor(actor, cardId, 'edit');
   if (!!card.archivedAt === archived) return { ok: true };
   await inTx(async (tx) => {
     await lockBoard(tx, b.id);
@@ -349,7 +425,7 @@ export async function archiveCard(actor: UserActor, cardId: unknown, archived: b
       // Сэргээхэд багана нь устсан бол эхний баганад; баганын хамгийн доор
       const col = await tx.boardColumn.findUnique({ where: { id: card.columnId } });
       if (!col || col.archivedAt) {
-        const first = await tx.boardColumn.findFirst({ where: { boardId: b.id, archivedAt: null }, orderBy: [{ position: 'asc' }, { id: 'asc' }] });
+        const first = await tx.boardColumn.findFirst({ where: { boardId: b.id, archivedAt: null, ...(x.cols ? { id: { in: [...x.cols] } } : {}) }, orderBy: [{ position: 'asc' }, { id: 'asc' }] });
         if (!first) throw conflict('Самбарт багана алга — эхлээд багана нэмнэ үү');
         columnId = first.id;
       }
@@ -368,7 +444,7 @@ export async function archivedCards(actor: UserActor, boardId: number, page = 1)
   const b = await boardOf(boardId);
   const x = await need(actor, b, 'view');
   const p = Math.max(1, Math.min(Number(page) || 1, 10_000));
-  const where = { boardId, archivedAt: { not: null } };
+  const where: Prisma.BoardCardWhereInput = { boardId, archivedAt: { not: null }, ...(x.cols ? { columnId: { in: [...x.cols] } } : {}) };
   const [items, total] = await Promise.all([
     db.boardCard.findMany({ where, orderBy: { archivedAt: 'desc' }, skip: (p - 1) * 30, take: 30, include: cardInclude }),
     db.boardCard.count({ where }),
@@ -405,7 +481,7 @@ export async function cardDetail(actor: UserActor, cardId: unknown) {
       receipt: card.receiptId ? { id: card.receiptId, qty: card.receiptQty, at: card.receiptAt, by: card.receiptByName } : null,
       ...(x.price ? { price: card.price, cargo: card.cargo } : {}),
     },
-    rights: x,
+    rights: pub(x),
     images: images.map((i) => ({ id: i.id, sm: boardMediaUrl(i.fileKey, 'sm'), md: boardMediaUrl(i.fileKey, 'md'), lg: boardMediaUrl(i.fileKey, 'lg'), w: i.width, h: i.height })),
     comments: (x.edit || x.receipt ? comments : []).map((c) => ({ id: c.id, userName: c.userName, text: c.text, createdAt: c.createdAt })),
     history: hist,
@@ -458,10 +534,13 @@ export async function updateCardImage(actor: UserActor, imageId: unknown, action
 
 /** /board-media зураг харах эрх: тэр картын самбарыг харах, эсвэл «Бүх бараа» харах */
 export async function canSeeImage(actor: UserActor, cardId: number) {
-  const card = await db.boardCard.findUnique({ where: { id: cardId }, select: { boardId: true } });
+  const card = await db.boardCard.findUnique({ where: { id: cardId }, select: { boardId: true, columnId: true } });
   if (!card) return false;
-  if (has(actor.roles, [...SA, 'ADMIN', 'WAREHOUSE', ...MARKETING])) return true;
-  return (await rights(actor, await boardOf(card.boardId))).view;
+  if (has(actor.roles, SA)) return true;
+  const b = await boardOf(card.boardId);
+  if (b.key !== 'company' && has(actor.roles, ['ADMIN', 'WAREHOUSE', ...MARKETING])) return true;
+  const x = await rights(actor, b);
+  return x.view && colOk(x, card.columnId);
 }
 
 /* ───────────── Агуулахын орлого ───────────── */
@@ -494,8 +573,13 @@ export async function allCards(actor: UserActor, p: { q?: string; page?: number 
   const boards = (await db.board.findMany({ select: { id: true, shopId: true } })).filter((b) => b.shopId === null || sm.get(b.shopId)?.isActive);
   const brand = brandText(await getBrand());
   const bn = new Map(boards.map((b) => [b.id, b.shopId === null ? brand : sm.get(b.shopId)!.name]));
+  // Компанийн самбараас зөвхөн тэр хүнд сонгогдсон баганы бараа (#229b, эзэн: маркетинг «ирсэн бэлэн бараа» баганыг л харна)
+  const company = boards.find((b) => b.shopId === null);
+  const shopIds = boards.filter((b) => b.shopId !== null).map((b) => b.id);
+  const mine = company && !has(actor.roles, SA) ? [...(await myColumns(actor, company.id))] : null;
   const where: Prisma.BoardCardWhereInput = {
-    boardId: { in: boards.map((b) => b.id) }, archivedAt: null, column: { archivedAt: null },
+    archivedAt: null, column: { archivedAt: null },
+    AND: [{ OR: [{ boardId: { in: shopIds } }, ...(company ? [mine ? { boardId: company.id, columnId: { in: mine } } : { boardId: company.id }] : [])] }],
     ...(q ? { OR: [{ title: { contains: q, mode: 'insensitive' } }, { link: { contains: q, mode: 'insensitive' } }] } : {}),
   };
   const [items, total] = await Promise.all([

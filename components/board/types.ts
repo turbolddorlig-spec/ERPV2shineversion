@@ -1,5 +1,5 @@
 /** #229: Бараа татах самбар — клиент талын төрлүүд */
-export interface Rights { view: boolean; edit: boolean; price: boolean; receipt: boolean }
+export interface Rights { view: boolean; edit: boolean; price: boolean; receipt: boolean; columns: boolean }
 export interface CardSummary {
   id: number; columnId: number; title: string; qty: number | null; link: string; isNew: boolean; hasNote: boolean;
   createdAt: string; createdByName: string;
@@ -9,8 +9,8 @@ export interface CardSummary {
   price?: string; cargo?: string;
   boardName?: string; columnName?: string;
 }
-export interface Column { id: number; name: string; total: number; cards: CardSummary[] }
-export interface BoardData { id: number; rev: number; rights: Rights; columns: Column[] }
+export interface Column { id: number; name: string; total: number; cards: CardSummary[]; viewers?: { id: string; name: string }[] }
+export interface BoardData { id: number; rev: number; rights: Rights; company: boolean; columns: Column[] }
 export interface BoardInfo { id: number; name: string; kind: 'company' | 'shop'; edit: boolean }
 
 /** Клипбоардаас зургийн файлууд */

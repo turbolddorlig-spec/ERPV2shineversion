@@ -33,6 +33,12 @@ beforeEach(async () => {
 });
 const boardId = async (who: UserActor, kind: 'company' | 'shop', name?: string) => (await B.boardsFor(who)).boards.find((b) => b.kind === kind && (!name || b.name === name))!.id;
 const col = async (who: UserActor, bid: number, name: string) => (await B.addColumn(who, { boardId: bid, name })).id;
+/** Компанийн самбарын багана: Супер админ нэмээд хүмүүсийг сонгоно (#229b) */
+const ccol = async (bid: number, name: string, viewers: UserActor[] = [pur]) => {
+  const id = (await B.addColumn(sa, { boardId: bid, name })).id;
+  await B.setColumnViewers(sa, { columnId: id, userIds: viewers.map((v) => v.id) });
+  return id;
+};
 const card = async (who: UserActor, columnId: number, title: string, extra: Record<string, unknown> = {}) => (await B.addCard(who, { columnId, title, ...extra })).id;
 const titles = async (who: UserActor, bid: number) => (await B.getBoard(who, bid)).columns.map((c) => [c.name, c.cards.map((k) => k.title)]);
 const png = () => sharp({ create: { width: 40, height: 30, channels: 3, background: { r: 200, g: 10, b: 10 } } }).png().toBuffer();
@@ -42,6 +48,9 @@ describe('#229 Бараа татах самбар', () => {
     const saB = await B.boardsFor(sa);
     expect(saB.boards.map((b) => b.kind)).toEqual(['company', 'shop', 'shop']);
     expect(saB.all).toBe(true);
+    // бараа захиалга: багана сонгогдоогүй бол самбаргүй
+    await expect(B.boardsFor(pur)).rejects.toMatchObject({ status: 403 });
+    await ccol(await boardId(sa, 'company'), 'Хүслэн татах');
     const pB = await B.boardsFor(pur);
     expect(pB.boards.map((b) => [b.kind, b.edit])).toEqual([['company', true]]);
     expect(pB.all).toBe(false);
@@ -50,7 +59,7 @@ describe('#229 Бараа татах самбар', () => {
     const m = await B.boardsFor(mk);
     expect([m.boards.length, m.all]).toEqual([0, true]);
     const w = await B.boardsFor(wh);
-    expect(w.boards.map((b) => b.edit)).toEqual([false, false, false]);
+    expect(w.boards.map((b) => [b.kind, b.edit])).toEqual([['shop', false], ['shop', false]]);
     await expect(B.boardsFor(op)).rejects.toMatchObject({ status: 403 });
     // нийлүүлэгч бусдын самбарт хүрэхгүй
     const b2 = await boardId(sa, 'shop', 'Дэлгүүр Б');
@@ -64,7 +73,7 @@ describe('#229 Бараа татах самбар', () => {
 
   it('үнэ: СА, бараа захиалга (компани), нийлүүлэгч (өөрийн) харна; агуулах, маркетинг харахгүй — түүхэнд ч', async () => {
     const comp = await boardId(sa, 'company');
-    const c1 = await col(pur, comp, 'Төлбөр төлсөн');
+    const c1 = await ccol(comp, 'Төлбөр төлсөн', [pur, wh]);
     const k = await card(pur, c1, '12/11 нойлд наадаг юм', { qty: 200, price: '399ю', cargo: '20k', link: 'https://item.example/1' });
     const shopB = await boardId(sup1, 'shop');
     const sc = await col(sup1, shopB, 'Ирсэн');
@@ -75,7 +84,9 @@ describe('#229 Бараа татах самбар', () => {
     expect(await seen(wh, comp)).toBeUndefined();
     expect(await seen(sup1, shopB)).toBe('50ю');
     expect(await seen(sa, shopB)).toBe('50ю');
-    // маркетинг: бүх самбарын картууд, үнэгүй
+    // маркетинг: компанийн баганад сонгогдоогүй → зөвхөн нийлүүлэгчийнх
+    expect((await B.allCards(mk, {})).items.map((x) => x.title)).toEqual(['Нийлүүлэгчийн бараа']);
+    await B.setColumnViewers(sa, { columnId: c1, userIds: [pur.id, wh.id, mk.id] });
     const all = await B.allCards(mk, {});
     expect(all.items.map((x) => x.title).sort()).toEqual(['12/11 нойлд наадаг юм', 'Нийлүүлэгчийн бараа']);
     expect(all.items.every((x) => !('price' in x) && !('cargo' in x))).toBe(true);
@@ -86,7 +97,7 @@ describe('#229 Бараа татах самбар', () => {
     await B.updateCard(pur, k, { price: '420ю', title: '12/11 нойлд наадаг юм 2' });
     const dm = await B.cardDetail(mk, k);
     expect('price' in dm.card).toBe(false);
-    expect(dm.history).toEqual([]);
+    expect(JSON.stringify(dm.history)).not.toContain('420'); // сонгогдсон маркетинг ч үнийн түүх харахгүй
     const dw = await B.cardDetail(wh, k);
     expect(JSON.stringify(dw.history)).not.toContain('420');
     expect(JSON.stringify(dw.history)).toContain('Нэр');
@@ -94,27 +105,33 @@ describe('#229 Бараа татах самбар', () => {
     expect(dp.card.price).toBe('420ю');
     expect(JSON.stringify(dp.history)).toContain('420');
     // эрхгүй хүн үнэ илгээсэн ч хадгалагдахгүй
-    await expect(B.updateCard(wh, k, { price: '1' })).rejects.toMatchObject({ status: 403 });
+    await B.updateCard(wh, k, { price: '1' });
+    expect((await db.boardCard.findUniqueOrThrow({ where: { id: k } })).price).toBe('420ю');
   });
 
   it('багана: нэмэх, нэр солих, чирж байр солих; хоосон биш баганыг устгахгүй', async () => {
     const comp = await boardId(sa, 'company');
-    const a = await col(pur, comp, 'А'); const b = await col(pur, comp, 'Б'); const c = await col(pur, comp, 'В');
-    await B.moveColumn(pur, { columnId: c, index: 0 });
+    const a = await ccol(comp, 'А'); const b = await ccol(comp, 'Б'); const c = await ccol(comp, 'В');
+    await expect(B.addColumn(pur, { boardId: comp, name: 'x' })).rejects.toMatchObject({ status: 403 });
+    await expect(B.moveColumn(pur, { columnId: c, index: 0 })).rejects.toMatchObject({ status: 403 });
+    await B.moveColumn(sa, { columnId: c, index: 0 });
     expect((await titles(pur, comp)).map((x) => x[0])).toEqual(['В', 'А', 'Б']);
-    await B.moveColumn(pur, { columnId: c, index: 99 });
+    await B.moveColumn(sa, { columnId: c, index: 99 });
     expect((await titles(pur, comp)).map((x) => x[0])).toEqual(['А', 'Б', 'В']);
-    await B.renameColumn(pur, { columnId: b, name: 'Эрээн дээр ирсэн' });
+    await B.renameColumn(sa, { columnId: b, name: 'Эрээн дээр ирсэн' });
     await card(pur, a, 'x');
-    await expect(B.removeColumn(pur, { columnId: a })).rejects.toMatchObject({ code: 'column_not_empty' });
-    await B.removeColumn(pur, { columnId: c });
+    await expect(B.removeColumn(sa, { columnId: a })).rejects.toMatchObject({ code: 'column_not_empty' });
+    await B.removeColumn(sa, { columnId: c });
     expect((await titles(pur, comp)).map((x) => x[0])).toEqual(['А', 'Эрээн дээр ирсэн']);
-    await expect(B.addColumn(pur, { boardId: comp, name: '  ' })).rejects.toMatchObject({ status: 400 });
+    await expect(B.addColumn(sa, { boardId: comp, name: '  ' })).rejects.toMatchObject({ status: 400 });
+    // нийлүүлэгч өөрийн самбарын баганыг өөрөө удирдана
+    const sb = await boardId(sup1, 'shop');
+    await col(sup1, sb, 'Миний багана');
   });
 
   it('карт: доор нэмэгдэнэ, багана хооронд / дотор чирж зөөнө, түүх; олон зөөлтөд дараалал зөв', async () => {
     const comp = await boardId(sa, 'company');
-    const a = await col(pur, comp, 'А'); const b = await col(pur, comp, 'Б');
+    const a = await ccol(comp, 'А'); const b = await ccol(comp, 'Б');
     const k1 = await card(pur, a, '1'); const k2 = await card(pur, a, '2'); const k3 = await card(pur, a, '3');
     expect(await titles(pur, comp)).toEqual([['А', ['1', '2', '3']], ['Б', []]]);
     await B.moveCard(pur, { cardId: k3, columnId: a, index: 0 });
@@ -136,12 +153,12 @@ describe('#229 Бараа татах самбар', () => {
     const sc = await col(sa, sb, 'Х');
     await expect(B.moveCard(sa, { cardId: k1, columnId: sc, index: 0 })).rejects.toMatchObject({ status: 400 });
     // rev өсдөг (бусдын дэлгэц шинэчлэгдэнэ)
-    const r1 = (await B.boardRev(wh, comp)).rev; await card(pur, a, 'шинэ'); expect((await B.boardRev(wh, comp)).rev).toBeGreaterThan(r1);
+    const r1 = (await B.boardRev(pur, comp)).rev; await card(pur, a, 'шинэ'); expect((await B.boardRev(pur, comp)).rev).toBeGreaterThan(r1);
   });
 
   it('урт текст, олон карт (50-аар хуудаслагдана), архив → сэргээх (карт алга болохгүй)', async () => {
     const comp = await boardId(sa, 'company');
-    const a = await col(pur, comp, 'Агуулахад ирсэн');
+    const a = await ccol(comp, 'Агуулахад ирсэн', [pur, wh]);
     const long = 'Маш урт нэртэй бараа '.repeat(40);
     await card(pur, a, long);
     expect((await B.getBoard(pur, comp)).columns[0]!.cards[0]!.title).toBe(long.trim().slice(0, 500));
@@ -157,7 +174,7 @@ describe('#229 Бараа татах самбар', () => {
     expect(ar.items.map((x) => x.id)).toEqual([id]);
     await B.archiveCard(pur, id, false);
     expect((await B.getBoard(pur, comp)).columns[0]!.total).toBe(61);
-    await expect(B.archiveCard(wh, id, true)).rejects.toMatchObject({ status: 403 });
+    await expect(B.archiveCard(mk, id, true)).rejects.toMatchObject({ status: 403 }); // энэ баганад сонгогдоогүй
   });
 
   it('зураг: нэмэх (нүүр), нүүр солих, хасах; бусад нийлүүлэгч зургийг харахгүй', async () => {
@@ -186,7 +203,7 @@ describe('#229 Бараа татах самбар', () => {
 
   it('📥 Агуулахын орлого: агуулах / СА үүсгэнэ (бараа захиалга биш), журналаар, нэг картаас нэг удаа; үлдэгдэл зөрөхгүй', async () => {
     const comp = await boardId(sa, 'company');
-    const c = await col(pur, comp, 'Агуулахад ирсэн');
+    const c = await ccol(comp, 'Агуулахад ирсэн', [pur, wh, mk]);
     const k = await card(pur, c, 'Цүнх 600ш');
     const p = await P.createProduct(sa, { code: 'BRD1', name: 'Цүнх (2-оор)', price: 10000 });
     const v = p.variants[0]!.id;
@@ -208,5 +225,50 @@ describe('#229 Бараа татах самбар', () => {
     // idemKey: картын дугаараар — нэг картаас хоёр баримт үүсэхгүй
     expect(await db.stockReceipt.count({ where: { idemKey: `board-card-${k}` } })).toBe(1);
     void randomUUID;
+  });
+
+  it('#229b багана хүнээр: шинэ багана зөвхөн СА-д; сонгосон хүн л харж, засна; бусад баганыг ямар ч замаар харахгүй', async () => {
+    const comp = await boardId(sa, 'company');
+    const khuslen = await actor(['PURCHASER'], 'Хүслэн');
+    const r1 = await ccol(comp, 'Хүслэн өнөөдөр татах', [khuslen]);
+    const r2 = await ccol(comp, 'Хүслэн төлөхөд бэлэн', [khuslen]);
+    const ready = await ccol(comp, 'Ирсэн бэлэн бараа', [mk, wh]);
+    const secret = (await B.addColumn(sa, { boardId: comp, name: 'Нууц' })).id; // хэнд ч сонгоогүй
+    const ks = await card(sa, secret, 'нууц бараа', { price: '9ю' });
+    const kr = await card(sa, ready, 'бэлэн бараа');
+    const k1 = await card(khuslen, r1, 'судалсан бараа');
+    // СА бүгдийг харна, хэнд харагдахыг ч
+    const g = await B.getBoard(sa, comp);
+    expect(g.columns.map((c) => [c.name, (c as { viewers?: { name: string }[] }).viewers?.map((v) => v.name)])).toEqual([
+      ['Хүслэн өнөөдөр татах', ['Хүслэн']], ['Хүслэн төлөхөд бэлэн', ['Хүслэн']], ['Ирсэн бэлэн бараа', [mk.name, wh.name].sort()], ['Нууц', []]]);
+    // Хүслэн: зөвхөн 2 багана, viewers-гүй, багана удирдахгүй
+    const gk = await B.getBoard(khuslen, comp);
+    expect(gk.columns.map((c) => c.name)).toEqual(['Хүслэн өнөөдөр татах', 'Хүслэн төлөхөд бэлэн']);
+    expect(gk.columns.every((c) => !('viewers' in c))).toBe(true);
+    expect(gk.rights).toMatchObject({ edit: true, columns: false });
+    await B.moveCard(khuslen, { cardId: k1, columnId: r2, index: 0 });
+    await expect(B.moveCard(khuslen, { cardId: k1, columnId: ready, index: 0 })).rejects.toMatchObject({ status: 403 });
+    await expect(B.cardDetail(khuslen, ks)).rejects.toMatchObject({ status: 403 });
+    await expect(B.cardDetail(khuslen, kr)).rejects.toMatchObject({ status: 403 });
+    await expect(B.addCard(khuslen, { columnId: secret, title: 'x' })).rejects.toMatchObject({ status: 403 });
+    await expect(B.columnCards(khuslen, secret, 0)).rejects.toMatchObject({ status: 403 });
+    await expect(B.columnViewers(khuslen, r1)).rejects.toMatchObject({ status: 403 });
+    expect(await B.canSeeImage(khuslen, ks)).toBe(false);
+    // маркетинг: «Бүх бараа»-д зөвхөн «Ирсэн бэлэн бараа» (+ нийлүүлэгчийнх)
+    const all = await B.allCards(mk, {});
+    expect(all.items.map((x) => x.title)).toEqual(['бэлэн бараа']);
+    await expect(B.cardDetail(mk, k1)).rejects.toMatchObject({ status: 403 });
+    expect(await B.canSeeImage(mk, ks)).toBe(false);
+    // СА хүн хасахад тэр даруй харагдахгүй
+    await B.setColumnViewers(sa, { columnId: r2, userIds: [] });
+    expect((await B.getBoard(khuslen, comp)).columns.map((c) => c.name)).toEqual(['Хүслэн өнөөдөр татах']);
+    await expect(B.cardDetail(khuslen, k1)).rejects.toMatchObject({ status: 403 });
+    // самбар ашиглах эрхгүй хүнийг (оператор) сонгохгүй
+    await expect(B.setColumnViewers(sa, { columnId: r1, userIds: [op.id] })).rejects.toMatchObject({ status: 400 });
+    const cand = await B.columnViewers(sa, r1);
+    expect(cand.users.some((u) => u.id === op.id || u.id === sa.id)).toBe(false);
+    expect(cand.selected).toEqual([khuslen.id]);
+    // түүх
+    expect(await db.auditLog.count({ where: { action: 'board.column_viewers' } })).toBeGreaterThan(0);
   });
 });

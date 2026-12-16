@@ -1714,10 +1714,24 @@ model BoardColumn {
   archivedAt DateTime?
   createdAt  DateTime  @default(now())
 
-  board Board       @relation(fields: [boardId], references: [id], onDelete: Restrict)
-  cards BoardCard[]
+  board   Board               @relation(fields: [boardId], references: [id], onDelete: Restrict)
+  cards   BoardCard[]
+  viewers BoardColumnViewer[]
 
   @@index([boardId, archivedAt, position])
+}
+
+/// #229b (эзэн): компанийн самбарын баганыг сонгосон хүмүүст л харуулна (Супер админ үргэлж харна). Хоосон = зөвхөн Супер админ
+model BoardColumnViewer {
+  columnId    Int
+  userId      String
+  addedByName String
+  createdAt   DateTime @default(now())
+
+  column BoardColumn @relation(fields: [columnId], references: [id], onDelete: Restrict)
+
+  @@id([columnId, userId])
+  @@index([userId])
 }
 
 /// price, cargo — зөвхөн СА, бараа захиалгын ажилтан (компанийн самбар), нийлүүлэгч (өөрийн самбар) харна
