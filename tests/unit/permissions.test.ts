@@ -30,6 +30,8 @@ const MATRIX: Record<PageKey, string> = {
   'product-history': 'E E - - - - - V E V V - -',
   // #174: бараа захиалгын ажилтан — «Бараа татах» (СА ба өөрөө), агуулах харна
   reorder:        'E - - - - - - - - - - - E',
+  // #229: Бараа татах самбар — СА, бараа захиалга, нийлүүлэгч (өөрийн) засна; админ, агуулах, маркетинг харна
+  board:          'E V - - - - - V V V - E E',
 };
 const COLS: Role[] = ['SUPER_ADMIN', 'ADMIN', 'OPERATOR_LEAD', 'OPERATOR', 'DRIVER_LEAD', 'DRIVER', 'ACCOUNTING', 'WAREHOUSE', 'MARKETING_LEAD', 'MARKETING', 'PENALTY_OFFICER', 'SUPPLIER', 'PURCHASER'];
 const SYM = { E: 'edit', V: 'view', '-': 'none' } as const;

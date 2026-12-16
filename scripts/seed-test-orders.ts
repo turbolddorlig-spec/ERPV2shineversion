@@ -33,6 +33,10 @@ async function main() {
     SELECT row_number() OVER (ORDER BY v.id) - 1 AS k, v.id, v."productId", v.code, p.name, trim(both ' · ' from concat_ws(' · ', nullif(v.color,''), nullif(v.size,''))) AS label,
       COALESCE(v."priceOverride", p.price) AS price, p."deliveryIncluded"
     FROM "ProductVariant" v JOIN "Product" p ON p.id = v."productId" WHERE v."isActive"`);
+  // ASSIGNED захиалга жолоочтой байх ёстой (Order_driver_check)
+  await db.$executeRawUnsafe('DROP TABLE IF EXISTS _drv');
+  await db.$executeRawUnsafe(`CREATE UNLOGGED TABLE _drv AS SELECT row_number() OVER (ORDER BY id) - 1 AS k, id, name FROM "User" WHERE 'DRIVER' = ANY(roles) AND "isActive"`);
+  const nD = Math.max(1, Number((await db.$queryRawUnsafe<{ n: bigint }[]>('SELECT count(*) AS n FROM _drv'))[0]!.n));
   const nOps = ops.length;
   const nV = Number((await db.$queryRawUnsafe<{ n: bigint }[]>('SELECT count(*) AS n FROM _v'))[0]!.n);
   const pageArr = `ARRAY[${pages.join(',')}]`;
@@ -56,7 +60,7 @@ async function main() {
         FROM g)
       INSERT INTO "Order" (id, number, status, phone, "extraPhone", province, district, khoroo, "addressDetail", note, "pageId", "operatorId", "operatorName",
         "deliveryDate", prepaid, "confirmedAt", "paymentDeadline", subtotal, discount, "deliveryFee", total, "cancelReason", "cancelNote", "cancelledAt", "cancelledByName",
-        "deliveredAt", "idemKey", "createdAt", "updatedAt")
+        "deliveredAt", "idemKey", "createdAt", "updatedAt", "driverId", "driverName")
       SELECT i, lpad(i::text, 8, '0'), st::"OrderStatus",
         (ARRAY['8','9','7','6'])[1 + h % 4] || lpad((h % 10000000)::text, 7, '0'),
         CASE WHEN h2 % 7 = 0 THEN '9' || lpad((h2 % 10000000)::text, 7, '0') END,
@@ -76,8 +80,9 @@ async function main() {
         CASE WHEN st = 'CANCELLED' THEN ts + interval '3 hour' END,
         CASE WHEN st = 'CANCELLED' THEN o.name END,
         CASE WHEN st = 'DELIVERED' THEN ts + interval '1 day' + (h % 10) * interval '1 hour' END,
-        'seed-' || i, ts, ts
-      FROM s JOIN _ops o ON o.k = s.h2 % ${nOps}`);
+        'seed-' || i, ts, ts,
+        CASE WHEN st IN ('ASSIGNED', 'DELIVERED') THEN d.id END, CASE WHEN st IN ('ASSIGNED', 'DELIVERED') THEN d.name END
+      FROM s JOIN _ops o ON o.k = s.h2 % ${nOps} LEFT JOIN _drv d ON d.k = s.h % ${nD}`);
     // Мөр: 1–3 бараа
     await db.$executeRawUnsafe(`
       INSERT INTO "OrderLine" ("orderId","variantId","productId",code,name,label,"listPrice","unitPrice",qty,"discountReason","deliveryIncluded")
@@ -119,6 +124,7 @@ async function main() {
     INSERT INTO "BlacklistEntry" (phone, reason, "reportedBy") SELECT '8' || lpad((abs(hashint4(i)) % 10000000)::text, 7, '0'), 'Тест: захиалга авдаггүй', 'Тест' FROM generate_series(1, 50) i`);
   await db.$executeRawUnsafe('DROP TABLE _ops');
   await db.$executeRawUnsafe('DROP TABLE _v');
+  await db.$executeRawUnsafe('DROP TABLE IF EXISTS _drv');
   for (const t of ['Order', 'OrderLine', 'CallNote']) await db.$executeRawUnsafe(`ANALYZE "${t}"`);
   const [o, l] = await Promise.all([db.order.count(), db.orderLine.count()]);
   console.log(`Дууслаа: ${o.toLocaleString('en-US')} захиалга, ${l.toLocaleString('en-US')} мөр, ${((Date.now() - t0) / 1000).toFixed(0)} сек.`);

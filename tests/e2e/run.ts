@@ -730,6 +730,32 @@ async function main() {
     check('нөөц хоног — Супер админ', typeof tS.counts.reorder === 'number' && roS.status === 200 && JSON.parse(roS.text).leadDays === 15, roS.text.slice(0, 100));
   }
 
+  // ───── #229 Бараа татах самбар ─────
+  {
+    const saB = await loginAs('80000001');
+    const l = await req('/api/board', { cookie: saB.cookie });
+    check('самбар: СА самбаруудаа харна', l.status === 200 && l.text.includes('"company"'), l.text.slice(0, 120));
+    const comp = (JSON.parse(l.text) as { boards: { id: number; kind: string }[] }).boards.find((b) => b.kind === 'company')!.id;
+    const col = await req('/api/board/columns', { cookie: saB.cookie, method: 'POST', body: { action: 'add', boardId: comp, name: 'e2e багана' } });
+    check('самбар: багана нэмэв', col.status === 201, col.text.slice(0, 80));
+    const colId = JSON.parse(col.text).id as number;
+    const card = await req('/api/board/cards', { cookie: saB.cookie, method: 'POST', body: { action: 'add', columnId: colId, title: 'e2e карт', price: 'e2e-үнэ-777' } });
+    check('самбар: карт нэмэв', card.status === 201, card.text.slice(0, 80));
+    const mk = await loginAs('80000140');
+    const all = await req('/api/board/all?q=e2e', { cookie: mk.cookie });
+    check('самбар: маркетинг «Бүх бараа» — үнэгүй', all.status === 200 && all.text.includes('e2e карт') && !all.text.includes('e2e-үнэ-777'), all.text.slice(0, 120));
+    check('самбар: маркетинг компанийн самбарыг шууд нээхгүй', (await req(`/api/board/${comp}`, { cookie: mk.cookie })).status === 403);
+    const op = await loginAs('80000006');
+    check('самбар: оператор хандахгүй', (await req('/api/board', { cookie: op.cookie })).status === 403);
+    const whB = await req(`/api/board/${comp}`, { cookie: (await loginAs('80000132')).cookie });
+    check('самбар: агуулах харна, үнэгүй, орлого үүсгэх эрхтэй', whB.status === 200 && !whB.text.includes('e2e-үнэ-777') && whB.text.includes('"receipt":true'), whB.text.slice(0, 120));
+    const cardId = JSON.parse(card.text).id as number;
+    check('самбар: агуулах засахгүй', (await req(`/api/board/cards/${cardId}`, { cookie: (await loginAs('80000132')).cookie, method: 'PATCH', body: { title: 'x' } })).status === 403);
+    await req(`/api/board/cards/${cardId}`, { cookie: saB.cookie, method: 'POST', body: { action: 'archive' } });
+    const rm = await req('/api/board/columns', { cookie: saB.cookie, method: 'POST', body: { action: 'remove', columnId: colId } });
+    check('самбар: хоосон баганыг устгав (карт архивт)', rm.status === 200, rm.text.slice(0, 80));
+  }
+
   // ───── «Зөвхөн ажлын байрнаас» (#86) ─────
   {
     const sa7 = await loginAs('80000001');

@@ -1692,3 +1692,93 @@ model DriverZone {
   @@index([driverId])
   @@index([province, district, khoroo])
 }
+
+/// #229 (эзэн): Бараа татах самбар (Trello шиг). key: 'company' = компанийн самбар, 'shop:<id>' = нийлүүлэгчийн самбар.
+/// rev — өөрчлөлт бүрт нэмэгдэнэ (бусад хэрэглэгчийн дэлгэц шинэчлэгдэх)
+model Board {
+  id        Int      @id @default(autoincrement())
+  key       String   @unique
+  shopId    Int?     @unique
+  rev       Int      @default(0)
+  createdAt DateTime @default(now())
+
+  columns BoardColumn[]
+  cards   BoardCard[]
+}
+
+model BoardColumn {
+  id         Int       @id @default(autoincrement())
+  boardId    Int
+  name       String
+  position   Float
+  archivedAt DateTime?
+  createdAt  DateTime  @default(now())
+
+  board Board       @relation(fields: [boardId], references: [id], onDelete: Restrict)
+  cards BoardCard[]
+
+  @@index([boardId, archivedAt, position])
+}
+
+/// price, cargo — зөвхөн СА, бараа захиалгын ажилтан (компанийн самбар), нийлүүлэгч (өөрийн самбар) харна
+model BoardCard {
+  id             Int       @id @default(autoincrement())
+  boardId        Int
+  columnId       Int
+  position       Float
+  title          String    @default("")
+  qty            Int?
+  link           String    @default("")
+  note           String    @default("")
+  price          String    @default("")
+  cargo          String    @default("")
+  isNew          Boolean   @default(false)
+  createdById    String?
+  createdByName  String
+  createdAt      DateTime  @default(now())
+  updatedAt      DateTime  @default(now()) @updatedAt
+  archivedAt     DateTime?
+  archivedByName String?
+  /// Агуулахын орлого (нэг картаас нэг удаа)
+  receiptId      Int?      @unique
+  receiptQty     Int?
+  receiptAt      DateTime?
+  receiptByName  String?
+  version        Int       @default(1)
+
+  board    Board              @relation(fields: [boardId], references: [id], onDelete: Restrict)
+  column   BoardColumn        @relation(fields: [columnId], references: [id], onDelete: Restrict)
+  images   BoardCardImage[]
+  comments BoardCardComment[]
+
+  @@index([columnId, archivedAt, position])
+  @@index([boardId, archivedAt, createdAt])
+}
+
+model BoardCardImage {
+  id        Int       @id @default(autoincrement())
+  cardId    Int
+  fileKey   String
+  width     Int
+  height    Int
+  position  Int       @default(0)
+  deletedAt DateTime?
+  createdAt DateTime  @default(now())
+
+  card BoardCard @relation(fields: [cardId], references: [id], onDelete: Restrict)
+
+  @@index([cardId, deletedAt, position])
+}
+
+model BoardCardComment {
+  id        Int      @id @default(autoincrement())
+  cardId    Int
+  userId    String?
+  userName  String
+  text      String
+  createdAt DateTime @default(now())
+
+  card BoardCard @relation(fields: [cardId], references: [id], onDelete: Restrict)
+
+  @@index([cardId, id])
+}

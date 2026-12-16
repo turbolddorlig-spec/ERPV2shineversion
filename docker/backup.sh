@@ -96,8 +96,9 @@ to_drive() { # $1 = файл, $2 = төрөл (daily|update)
 
 media() {
   # Зөвхөн шинэ файлыг хуулна (зураг өөрчлөгддөггүй — UUID нэр)
-  if [ -d /uploads/products ]; then
-    (cd /uploads && find products -type f) | while read -r f; do
+  # #229: самбарын (board) зураг ч мөн адил
+  if [ -d /uploads/products ] || [ -d /uploads/board ]; then
+    (cd /uploads && find products board -type f 2>/dev/null) | while read -r f; do
       if [ ! -e "$B/media/$f" ]; then mkdir -p "$B/media/$(dirname "$f")" && cp -p "/uploads/$f" "$B/media/$f"; fi
     done
   fi

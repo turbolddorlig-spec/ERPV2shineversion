@@ -19,6 +19,15 @@ export function mediaUrl(fileKey: string, size: ImageSize): string {
 }
 
 export async function saveProductImage(productId: number, data: Buffer): Promise<{ fileKey: string; width: number; height: number; bytes: number }> {
+  return saveImageFiles(`products/${productId}`, data, ['jpeg', 'png', 'webp']);
+}
+
+/** #229: Бараа татах самбарын картын зураг (Ctrl+V-ээр ч орно) — board/<cardId>/<uuid>-sm|md|lg.webp */
+export async function saveBoardImage(cardId: number, data: Buffer) {
+  return saveImageFiles(`board/${cardId}`, data, ['jpeg', 'png', 'webp', 'gif']);
+}
+
+async function saveImageFiles(prefix: string, data: Buffer, formats: string[]): Promise<{ fileKey: string; width: number; height: number; bytes: number }> {
   if (data.length === 0) throw badRequest('Зураг хоосон байна', 'image_empty');
   if (data.length > MAX_IMAGE_BYTES) throw badRequest('Зураг 10MB-аас том байна', 'image_too_large');
 
@@ -28,14 +37,14 @@ export async function saveProductImage(productId: number, data: Buffer): Promise
   } catch {
     throw badRequest('Зургийн файл биш эсвэл эвдэрсэн байна (JPG, PNG, WEBP)', 'image_invalid');
   }
-  if (!meta.format || !['jpeg', 'png', 'webp'].includes(meta.format)) {
-    throw badRequest('Зөвхөн JPG, PNG, WEBP зураг оруулна уу', 'image_type');
+  if (!meta.format || !formats.includes(meta.format)) {
+    throw badRequest(`Зөвхөн ${formats.map((f) => f === 'jpeg' ? 'JPG' : f.toUpperCase()).join(', ')} зураг оруулна уу`, 'image_type');
   }
   if (!meta.width || !meta.height || meta.width > 12000 || meta.height > 12000) {
     throw badRequest('Зургийн хэмжээ хэт том байна', 'image_dimensions');
   }
 
-  const fileKey = `products/${productId}/${randomUUID()}`;
+  const fileKey = `${prefix}/${randomUUID()}`;
   const dir = path.join(UPLOAD_DIR, path.dirname(fileKey));
   await mkdir(dir, { recursive: true });
 
@@ -64,3 +73,12 @@ export function resolveMediaPath(parts: string[]): string | null {
   if (!/^products\/\d+\/[0-9a-f-]{36}-(sm|md|lg)\.webp$/.test(rel)) return null;
   return path.join(UPLOAD_DIR, rel);
 }
+
+/** #229: /board-media/... — самбарын зураг (нэвтэрсэн хэрэглэгчид л, апп-аар дамжина) */
+export function resolveBoardMediaPath(parts: string[]): string | null {
+  const rel = parts.join('/');
+  if (!/^board\/\d+\/[0-9a-f-]{36}-(sm|md|lg)\.webp$/.test(rel)) return null;
+  return path.join(UPLOAD_DIR, rel);
+}
+
+export const boardMediaUrl = (fileKey: string, size: ImageSize) => `/board-media/${fileKey}-${size}.webp`;

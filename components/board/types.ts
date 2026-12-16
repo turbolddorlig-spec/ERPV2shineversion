@@ -1,0 +1,36 @@
+/** #229: Бараа татах самбар — клиент талын төрлүүд */
+export interface Rights { view: boolean; edit: boolean; price: boolean; receipt: boolean }
+export interface CardSummary {
+  id: number; columnId: number; title: string; qty: number | null; link: string; isNew: boolean; hasNote: boolean;
+  createdAt: string; createdByName: string;
+  cover: { sm: string; md: string; w: number; h: number } | null;
+  images: number; comments: number;
+  receipt: { id: number; qty: number | null; at: string | null; by: string | null } | null;
+  price?: string; cargo?: string;
+  boardName?: string; columnName?: string;
+}
+export interface Column { id: number; name: string; total: number; cards: CardSummary[] }
+export interface BoardData { id: number; rev: number; rights: Rights; columns: Column[] }
+export interface BoardInfo { id: number; name: string; kind: 'company' | 'shop'; edit: boolean }
+
+/** Клипбоардаас зургийн файлууд */
+export function imagesFrom(dt: DataTransfer | null): File[] {
+  if (!dt) return [];
+  const out: File[] = [];
+  for (const it of Array.from(dt.items ?? [])) {
+    if (it.kind === 'file' && it.type.startsWith('image/')) { const f = it.getAsFile(); if (f) out.push(f); }
+  }
+  if (!out.length) for (const f of Array.from(dt.files ?? [])) if (f.type.startsWith('image/')) out.push(f);
+  return out;
+}
+
+export async function uploadImage(cardId: number, file: File) {
+  const fd = new FormData();
+  fd.append('file', file, file.name || 'paste.png');
+  const res = await fetch(`/api/board/cards/${cardId}/images`, { method: 'POST', body: fd, credentials: 'same-origin' });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.error ?? 'Зураг оруулж чадсангүй');
+  return data;
+}
+
+export const isHttp = (s: string) => /^https?:\/\//i.test(s.trim());

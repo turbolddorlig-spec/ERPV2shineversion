@@ -1,0 +1,421 @@
+'use client';
+import clsx from 'clsx';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  DndContext, DragOverlay, KeyboardSensor, PointerSensor, TouchSensor, closestCenter, closestCorners, useSensor, useSensors,
+  type CollisionDetection, type DragEndEvent, type DragOverEvent, type DragStartEvent,
+} from '@dnd-kit/core';
+import { SortableContext, arrayMove, horizontalListSortingStrategy, sortableKeyboardCoordinates, useSortable, verticalListSortingStrategy } from '@dnd-kit/sortable';
+import { CSS } from '@dnd-kit/utilities';
+import { Button } from '@/components/ui/Button';
+import { Modal } from '@/components/ui/Modal';
+import { Notice } from '@/components/ui/Notice';
+import { api, ApiError } from '@/components/ui/api';
+import { ubDateTime } from '@/lib/format';
+import { CardDialog } from './CardDialog';
+import { AllCards } from './AllCards';
+import { imagesFrom, uploadImage, type BoardData, type BoardInfo, type CardSummary, type Column } from './types';
+
+const msg = (e: unknown) => (e instanceof ApiError ? e.message : e instanceof Error ? e.message : 'Алдаа гарлаа');
+const cid = (id: number) => `c${id}`;
+const kid = (id: number) => `k${id}`;
+const num = (s: string | number) => Number(String(s).slice(1));
+let lastDrag = 0;
+const typing = (el: Element | null) => !!el && (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.tagName === 'SELECT' || (el as HTMLElement).isContentEditable);
+
+/** #229: Бараа татах самбар — Trello шиг */
+export function BoardClient() {
+  const [boards, setBoards] = useState<BoardInfo[] | null>(null);
+  const [allView, setAllView] = useState(false);
+  const [sel, setSel] = useState<number | 'all' | null>(null);
+  const [err, setErr] = useState<string | null>(null);
+
+  useEffect(() => {
+    api<{ boards: BoardInfo[]; all: boolean }>('/api/board').then((r) => {
+      setBoards(r.boards); setAllView(r.all);
+      const q = new URLSearchParams(window.location.search).get('b');
+      const want = q === 'all' ? 'all' : Number(q);
+      if (want === 'all' && r.all) setSel('all');
+      else if (typeof want === 'number' && r.boards.some((b) => b.id === want)) setSel(want);
+      else setSel(r.boards[0]?.id ?? (r.all ? 'all' : null));
+    }).catch((e) => setErr(msg(e)));
+  }, []);
+  const choose = (v: number | 'all') => {
+    setSel(v);
+    const u = new URL(window.location.href); u.searchParams.set('b', String(v)); window.history.replaceState(null, '', u.toString());
+  };
+
+  if (err) return <Notice>{err}</Notice>;
+  if (!boards || sel === null) return <p className="py-10 text-center text-muted">Ачаалж байна…</p>;
+  const tabs = boards.length > 1 || (allView && boards.length > 0);
+  return (
+    <div className="full-bleed flex min-w-0 flex-col gap-3" data-board-page>
+      {tabs ? (
+        <div className="flex min-w-0 flex-wrap gap-1 rounded-[12px] bg-surface2 p-1" data-board-tabs>
+          {boards.map((b) => (
+            <button key={b.id} type="button" onClick={() => choose(b.id)} data-board-tab={b.kind}
+              className={clsx('min-h-9 min-w-0 max-w-full rounded-[10px] px-3 py-1.5 text-left text-[13px] font-bold [overflow-wrap:anywhere]', sel === b.id ? 'bg-surface text-ink shadow-card' : 'text-muted')}>
+              {b.kind === 'company' ? '🏢' : '🏪'} {b.name}
+            </button>
+          ))}
+          {allView ? <button type="button" onClick={() => choose('all')} data-board-tab="all" className={clsx('min-h-9 rounded-[10px] px-3 py-1.5 text-[13px] font-bold', sel === 'all' ? 'bg-surface text-ink shadow-card' : 'text-muted')}>🌐 Бүх бараа</button> : null}
+        </div>
+      ) : null}
+      {sel === 'all' ? <AllCards /> : <BoardView key={sel} boardId={sel} />}
+    </div>
+  );
+}
+
+function BoardView({ boardId }: { boardId: number }) {
+  const [d, setD] = useState<BoardData | null>(null);
+  const [err, setErr] = useState<string | null>(null);
+  const [open, setOpen] = useState<number | null>(null);
+  const [archive, setArchive] = useState(false);
+  const [active, setActive] = useState<{ type: 'card'; card: CardSummary } | { type: 'column'; col: Column } | null>(null);
+  const [composer, setComposer] = useState<{ columnId: number; files: File[] } | null>(null);
+  const hovered = useRef<number | null>(null);
+  const dragging = useRef(false);
+  const busy = useRef(0);
+  const revRef = useRef(-1);
+  const snapshot = useRef<Column[] | null>(null);
+
+  const load = useCallback(async () => {
+    try { const r = await api<BoardData>(`/api/board/${boardId}`); revRef.current = r.rev; setD(r); setErr(null); } catch (e) { setErr(msg(e)); }
+  }, [boardId]);
+  useEffect(() => { void load(); }, [load]);
+
+  // Бусдын өөрчлөлт: 5 секунд тутам (чирж байх үед биш)
+  useEffect(() => {
+    const t = setInterval(async () => {
+      if (document.hidden || dragging.current || busy.current > 0) return;
+      try { const r = await api<{ rev: number }>(`/api/board/${boardId}?rev=1`); if (r.rev !== revRef.current && !dragging.current && busy.current === 0) await load(); } catch { /* сүлжээ */ }
+    }, 5000);
+    return () => clearInterval(t);
+  }, [boardId, load]);
+
+  const call = useCallback(async (fn: () => Promise<unknown>) => {
+    busy.current++;
+    try { await fn(); setErr(null); } catch (e) { setErr(msg(e)); } finally { busy.current--; }
+    await load();
+  }, [load]);
+
+  // Самбар дээр (бичих талбаргүй үед) Ctrl+V → хулганы доорх (эсвэл эхний) баганад зурагтай шинэ карт
+  useEffect(() => {
+    const onPaste = (e: ClipboardEvent) => {
+      if (!d?.rights.edit || open !== null || archive || typing(document.activeElement)) return;
+      const files = imagesFrom(e.clipboardData);
+      if (!files.length) return;
+      const col = d.columns.find((c) => c.id === hovered.current) ?? d.columns[0];
+      if (!col) { setErr('Эхлээд багана нэмнэ үү'); return; }
+      e.preventDefault();
+      setComposer({ columnId: col.id, files });
+    };
+    document.addEventListener('paste', onPaste);
+    return () => document.removeEventListener('paste', onPaste);
+  }, [d, open, archive]);
+
+  const sensors = useSensors(
+    useSensor(PointerSensor, { activationConstraint: { distance: 6 } }),
+    useSensor(TouchSensor, { activationConstraint: { delay: 250, tolerance: 6 } }),
+    useSensor(KeyboardSensor, { coordinateGetter: sortableKeyboardCoordinates }),
+  );
+  const collision: CollisionDetection = useCallback((args) => {
+    if (String(args.active.id).startsWith('c')) return closestCenter({ ...args, droppableContainers: args.droppableContainers.filter((c) => String(c.id).startsWith('c')) });
+    return closestCorners(args);
+  }, []);
+
+  const colOfCard = (cols: Column[], cardId: number) => cols.find((c) => c.cards.some((k) => k.id === cardId));
+
+  const onStart = (e: DragStartEvent) => {
+    if (!d) return;
+    dragging.current = true; snapshot.current = d.columns;
+    const id = String(e.active.id);
+    if (id.startsWith('c')) { const col = d.columns.find((c) => c.id === num(id)); if (col) setActive({ type: 'column', col }); }
+    else { const card = d.columns.flatMap((c) => c.cards).find((k) => k.id === num(id)); if (card) setActive({ type: 'card', card }); }
+  };
+
+  const onOver = (e: DragOverEvent) => {
+    const a = String(e.active.id); const o = e.over ? String(e.over.id) : null;
+    if (!o || !a.startsWith('k') || !d) return;
+    setD((prev) => {
+      if (!prev) return prev;
+      const from = colOfCard(prev.columns, num(a));
+      const to = o.startsWith('c') ? prev.columns.find((c) => c.id === num(o)) : colOfCard(prev.columns, num(o));
+      if (!from || !to || from.id === to.id) return prev;
+      const card = from.cards.find((k) => k.id === num(a))!;
+      const idx = o.startsWith('k') ? to.cards.findIndex((k) => k.id === num(o)) : to.cards.length;
+      return {
+        ...prev,
+        columns: prev.columns.map((c) => c.id === from.id ? { ...c, total: c.total - 1, cards: c.cards.filter((k) => k.id !== card.id) }
+          : c.id === to.id ? { ...c, total: c.total + 1, cards: [...c.cards.slice(0, idx < 0 ? c.cards.length : idx), { ...card, columnId: to.id }, ...c.cards.slice(idx < 0 ? c.cards.length : idx)] } : c),
+      };
+    });
+  };
+
+  const onEnd = (e: DragEndEvent) => {
+    dragging.current = false; setActive(null); lastDrag = Date.now();
+    const a = String(e.active.id); const o = e.over ? String(e.over.id) : null;
+    if (!d || !o) { if (snapshot.current && d) setD({ ...d, columns: snapshot.current }); return; }
+    if (a.startsWith('c')) {
+      const ids = d.columns.map((c) => cid(c.id));
+      const from = ids.indexOf(a); const to = ids.indexOf(o);
+      if (from < 0 || to < 0 || from === to) return;
+      setD({ ...d, columns: arrayMove(d.columns, from, to) });
+      void call(() => api('/api/board/columns', { method: 'POST', json: { action: 'move', columnId: num(a), index: to } }));
+      return;
+    }
+    const col = colOfCard(d.columns, num(a));
+    if (!col) return;
+    let cards = col.cards;
+    const from = cards.findIndex((k) => k.id === num(a));
+    const to = o.startsWith('k') ? cards.findIndex((k) => k.id === num(o)) : from;
+    if (to >= 0 && from !== to) { cards = arrayMove(cards, from, to); setD({ ...d, columns: d.columns.map((c) => (c.id === col.id ? { ...c, cards } : c)) }); }
+    const index = cards.findIndex((k) => k.id === num(a));
+    const orig = snapshot.current ? colOfCard(snapshot.current, num(a)) : null;
+    const origIdx = orig ? orig.cards.findIndex((k) => k.id === num(a)) : -1;
+    if (orig?.id === col.id && origIdx === index) return;
+    void call(() => api('/api/board/cards', { method: 'POST', json: { action: 'move', cardId: num(a), columnId: col.id, index } }));
+  };
+
+  const loadMore = useCallback(async (col: Column) => {
+    if (col.cards.length >= col.total) return;
+    try {
+      const r = await api<{ cards: CardSummary[] }>(`/api/board/columns/${col.id}?offset=${col.cards.length}`);
+      setD((prev) => prev && { ...prev, columns: prev.columns.map((c) => c.id === col.id ? { ...c, cards: [...c.cards, ...r.cards.filter((k) => !c.cards.some((x) => x.id === k.id))] } : c) });
+    } catch (e) { setErr(msg(e)); }
+  }, []);
+
+  if (!d) return err ? <Notice>{err}</Notice> : <p className="py-10 text-center text-muted">Ачаалж байна…</p>;
+  const edit = d.rights.edit;
+  return (
+    <>
+      <div className="flex flex-wrap items-center gap-2 text-[12.5px] text-muted">
+        <span className="min-w-0 flex-1">{edit ? '🖱 Картыг чирж зөөнө · 📋 Зураг хуулаад самбар дээр Ctrl+V → шинэ карт' : '👁 Зөвхөн харах'}{d.rights.receipt ? ' · 📥 Картыг нээгээд «Агуулахын орлого»' : ''}</span>
+        <Button size="sm" variant="ghost" data-board-archive onClick={() => setArchive(true)}>🗄 Архив</Button>
+      </div>
+      {err ? <Notice>{err}</Notice> : null}
+      <DndContext sensors={sensors} collisionDetection={collision} onDragStart={onStart} onDragOver={onOver} onDragEnd={onEnd}
+        onDragCancel={() => { dragging.current = false; setActive(null); if (snapshot.current) setD({ ...d, columns: snapshot.current }); }}>
+        <div className="-mx-[max(16px,env(safe-area-inset-left))] overflow-x-auto px-[max(16px,env(safe-area-inset-left))] pb-3 lg:-mx-7 lg:px-7" data-board>
+          <div className="flex items-start gap-3">
+            <SortableContext items={d.columns.map((c) => cid(c.id))} strategy={horizontalListSortingStrategy}>
+              {d.columns.map((c) => (
+                <ColumnView key={c.id} col={c} edit={edit} price={d.rights.price}
+                  onHover={() => { hovered.current = c.id; }} onOpen={setOpen} onMore={() => void loadMore(c)}
+                  composer={composer?.columnId === c.id ? composer : null}
+                  onComposer={(v) => setComposer(v ? { columnId: c.id, files: v.files } : null)}
+                  onCreated={() => void load()} call={call} setErr={setErr} />
+              ))}
+            </SortableContext>
+            {edit ? <AddColumn boardId={d.id} call={call} /> : null}
+            {!d.columns.length && !edit ? <p className="py-6 text-muted">Самбар хоосон байна.</p> : null}
+          </div>
+        </div>
+        <DragOverlay>
+          {active?.type === 'card' ? <div className="w-[272px] rotate-2 opacity-95"><CardFace card={active.card} price={d.rights.price} /></div> : null}
+          {active?.type === 'column' ? <div className="w-[272px] rotate-1 rounded-[14px] bg-surface2 p-3 text-[14px] font-bold opacity-90 shadow-pop">{active.col.name}</div> : null}
+        </DragOverlay>
+      </DndContext>
+      {open !== null ? <CardDialog cardId={open} columns={d.columns.map((c) => ({ id: c.id, name: c.name }))} onClose={() => setOpen(null)} onChanged={() => void load()} /> : null}
+      {archive ? <ArchiveDialog boardId={d.id} edit={edit} price={d.rights.price} onClose={() => setArchive(false)} onChanged={() => void load()} onOpen={(id) => { setArchive(false); setOpen(id); }} /> : null}
+    </>
+  );
+}
+
+function ColumnView({ col, edit, price, onHover, onOpen, onMore, composer, onComposer, onCreated, call, setErr }: {
+  col: Column; edit: boolean; price: boolean; onHover: () => void; onOpen: (id: number) => void; onMore: () => void;
+  composer: { files: File[] } | null; onComposer: (v: { files: File[] } | null) => void; onCreated: () => void;
+  call: (fn: () => Promise<unknown>) => Promise<void>; setErr: (s: string | null) => void;
+}) {
+  const s = useSortable({ id: cid(col.id), data: { type: 'column' }, disabled: !edit });
+  const [rename, setRename] = useState<string | null>(null);
+  const style = { transform: CSS.Translate.toString(s.transform), transition: s.transition };
+  const onScroll = (e: React.UIEvent<HTMLDivElement>) => {
+    const el = e.currentTarget;
+    if (el.scrollTop + el.clientHeight > el.scrollHeight - 300) onMore();
+  };
+  const saveName = async () => {
+    const name = (rename ?? '').trim(); setRename(null);
+    if (name && name !== col.name) await call(() => api('/api/board/columns', { method: 'POST', json: { action: 'rename', columnId: col.id, name } }));
+  };
+  return (
+    <section ref={s.setNodeRef} style={style} onMouseEnter={onHover} data-board-column={col.id}
+      className={clsx('flex max-h-[calc(100dvh-210px)] min-h-[120px] w-[272px] shrink-0 flex-col rounded-[14px] border border-line bg-surface2', s.isDragging && 'opacity-40')}>
+      <header className={clsx('flex items-start gap-1 px-3 pb-1 pt-2.5', edit && 'cursor-grab active:cursor-grabbing')} {...(edit ? { ...s.attributes, ...s.listeners } : {})}>
+        {rename !== null ? (
+          <input autoFocus value={rename} onChange={(e) => setRename(e.target.value)} onBlur={() => void saveName()}
+            onKeyDown={(e) => { if (e.key === 'Enter') (e.target as HTMLInputElement).blur(); if (e.key === 'Escape') setRename(null); }}
+            onPointerDown={(e) => e.stopPropagation()} aria-label="Баганын нэр" data-column-rename
+            className="h-8 min-w-0 flex-1 rounded-lg border border-accent bg-surface px-2 text-[13.5px] font-bold" />
+        ) : (
+          <h3 className="min-w-0 flex-1 whitespace-pre-wrap py-1 text-[13.5px] font-bold [overflow-wrap:anywhere]" onDoubleClick={() => edit && setRename(col.name)}>{col.name}</h3>
+        )}
+        <span className="shrink-0 py-1 text-[12px] font-semibold text-muted tabular-nums" data-column-total>{col.total}</span>
+        {edit ? <ColumnMenu col={col} onRename={() => setRename(col.name)} call={call} setErr={setErr} /> : null}
+      </header>
+      <div className="flex min-h-[8px] flex-1 flex-col gap-2 overflow-y-auto px-2 pb-1" onScroll={onScroll} data-column-cards>
+        <SortableContext items={col.cards.map((k) => kid(k.id))} strategy={verticalListSortingStrategy}>
+          {col.cards.map((k) => <CardItem key={k.id} card={k} edit={edit} price={price} onOpen={() => onOpen(k.id)} />)}
+        </SortableContext>
+        {col.cards.length < col.total ? <button type="button" onClick={onMore} className="py-2 text-[12.5px] font-semibold text-muted">… дахиад {col.total - col.cards.length}</button> : null}
+      </div>
+      {edit ? <Composer columnId={col.id} state={composer} onState={onComposer} onCreated={onCreated} setErr={setErr} /> : null}
+    </section>
+  );
+}
+
+function ColumnMenu({ col, onRename, call, setErr }: { col: Column; onRename: () => void; call: (fn: () => Promise<unknown>) => Promise<void>; setErr: (s: string | null) => void }) {
+  const [open, setOpen] = useState(false);
+  return (
+    <div className="relative shrink-0" onPointerDown={(e) => e.stopPropagation()}>
+      <button type="button" aria-label="Баганын цэс" data-column-menu onClick={() => setOpen((v) => !v)} className="grid h-8 w-8 place-items-center rounded-lg text-muted hover:bg-surface">⋯</button>
+      {open ? (
+        <div className="absolute right-0 top-9 z-20 flex w-48 flex-col rounded-xl border border-line bg-surface p-1 text-[13px] shadow-pop" onMouseLeave={() => setOpen(false)}>
+          <button type="button" className="rounded-lg px-3 py-2 text-left hover:bg-surface2" onClick={() => { setOpen(false); onRename(); }}>✏️ Нэр солих</button>
+          <button type="button" data-column-remove className="rounded-lg px-3 py-2 text-left text-bad-ink hover:bg-bad-soft" onClick={() => {
+            setOpen(false);
+            if (col.total) { setErr(`«${col.name}» баганад ${col.total} карт байна — эхлээд өөр багана руу зөөнө үү`); return; }
+            if (confirm(`«${col.name}» баганыг устгах уу?`)) void call(() => api('/api/board/columns', { method: 'POST', json: { action: 'remove', columnId: col.id } }));
+          }}>🗑 Багана устгах</button>
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
+function CardItem({ card, edit, price, onOpen }: { card: CardSummary; edit: boolean; price: boolean; onOpen: () => void }) {
+  const s = useSortable({ id: kid(card.id), data: { type: 'card' }, disabled: !edit });
+  return (
+    <div ref={s.setNodeRef} style={{ transform: CSS.Translate.toString(s.transform), transition: s.transition }} {...s.attributes} {...s.listeners}
+      onClick={() => { if (Date.now() - lastDrag > 250) onOpen(); }} data-board-card={card.id} className={clsx('cursor-pointer touch-manipulation', s.isDragging && 'opacity-30')}>
+      <CardFace card={card} price={price} />
+    </div>
+  );
+}
+
+export function CardFace({ card, price }: { card: CardSummary; price: boolean }) {
+  return (
+    <article className="overflow-hidden rounded-[12px] border border-line bg-surface shadow-card hover:border-accent/60">
+      {/* eslint-disable-next-line @next/next/no-img-element */}
+      {card.cover ? <img src={card.cover.sm} alt="" loading="lazy" draggable={false} className="block max-h-[280px] w-full bg-surface2 object-cover" style={{ aspectRatio: `${card.cover.w} / ${card.cover.h}` }} /> : null}
+      <div className="flex flex-col gap-1.5 px-2.5 py-2">
+        {card.title ? <p className="whitespace-pre-wrap text-[13px] leading-snug [overflow-wrap:anywhere]">{card.title}</p> : null}
+        <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-[11.5px] font-semibold text-muted">
+          {card.isNew ? <span className="rounded-md bg-accent px-1.5 py-0.5 text-on-accent">ШИНЭ БАРАА</span> : null}
+          {card.qty !== null ? <span className="tabular-nums">× {card.qty}</span> : null}
+          {price && card.price ? <span className="min-w-0 text-ink [overflow-wrap:anywhere]" data-card-price>¥ {card.price}</span> : null}
+          {price && card.cargo ? <span className="min-w-0 [overflow-wrap:anywhere]">🚚 {card.cargo}</span> : null}
+          {card.receipt ? <span className="text-ok-ink" data-card-received>✅ Орлого {card.receipt.qty ?? ''}</span> : null}
+          {card.images > 1 ? <span>🖼 {card.images}</span> : null}
+          {card.comments ? <span>💬 {card.comments}</span> : null}
+          {card.hasNote ? <span title="Тайлбартай">📝</span> : null}
+          {card.link ? <span title="Линктэй">🔗</span> : null}
+          {card.boardName ? <span className="[overflow-wrap:anywhere]">· {card.boardName}{card.columnName ? ` / ${card.columnName}` : ''}</span> : null}
+        </div>
+      </div>
+    </article>
+  );
+}
+
+/** «+ Карт нэмэх»: бичээд Enter; Ctrl+V-ээр зураг; файл чирж оруулна */
+function Composer({ columnId, state, onState, onCreated, setErr }: { columnId: number; state: { files: File[] } | null; onState: (v: { files: File[] } | null) => void; onCreated: () => void; setErr: (s: string | null) => void }) {
+  const [title, setTitle] = useState('');
+  const [busy, setBusy] = useState(false);
+  const ref = useRef<HTMLTextAreaElement>(null);
+  const files = useMemo(() => state?.files ?? [], [state]);
+  const urls = useMemo(() => files.map((f) => URL.createObjectURL(f)), [files]);
+  useEffect(() => () => urls.forEach((u) => URL.revokeObjectURL(u)), [urls]);
+  useEffect(() => { if (state) setTimeout(() => ref.current?.focus(), 0); }, [state]);
+  if (!state) return <button type="button" data-card-add onClick={() => onState({ files: [] })} className="m-2 mt-1 flex h-9 items-center gap-1.5 rounded-lg px-2 text-[13px] font-semibold text-muted hover:bg-surface">＋ Карт нэмэх</button>;
+  const submit = async () => {
+    const t = title.trim();
+    if (!t && !files.length) { onState(null); return; }
+    setBusy(true);
+    try {
+      const r = await api<{ id: number }>('/api/board/cards', { method: 'POST', json: { action: 'add', columnId, title: t, withImage: files.length > 0 } });
+      for (const f of files) await uploadImage(r.id, f);
+      setTitle(''); onState({ files: [] }); setErr(null); onCreated();
+    } catch (e) { setErr(msg(e)); } finally { setBusy(false); }
+  };
+  const addFiles = (fs: File[]) => { if (fs.length) onState({ files: [...files, ...fs].slice(0, 10) }); };
+  return (
+    <div className="flex flex-col gap-2 p-2 pt-1" onDragOver={(e) => e.preventDefault()} onDrop={(e) => { const fs = imagesFrom(e.dataTransfer); if (fs.length) { e.preventDefault(); addFiles(fs); } }} data-card-composer>
+      {urls.length ? (
+        <div className="flex flex-wrap gap-1.5">
+          {/* eslint-disable-next-line @next/next/no-img-element */}
+          {urls.map((u, i) => <img key={u} src={u} alt="" className="h-16 w-16 rounded-lg object-cover" onClick={() => onState({ files: files.filter((_, j) => j !== i) })} title="Хасах" />)}
+        </div>
+      ) : null}
+      <textarea ref={ref} value={title} onChange={(e) => setTitle(e.target.value)} rows={3} maxLength={500} disabled={busy}
+        onPaste={(e) => { const fs = imagesFrom(e.clipboardData); if (fs.length) { e.preventDefault(); addFiles(fs); } }}
+        onKeyDown={(e) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); void submit(); } if (e.key === 'Escape') onState(null); }}
+        placeholder="Барааны нэр, тайлбар… (Ctrl+V — зураг)" aria-label="Картын нэр" data-card-title-input
+        className="w-full resize-none rounded-[10px] border border-line bg-surface px-2.5 py-2 text-[13px] shadow-card focus:border-accent focus:outline-none" />
+      <div className="flex items-center gap-2">
+        <Button size="sm" variant="primary" loading={busy} onClick={() => void submit()} data-card-save>Карт нэмэх</Button>
+        <label className="cursor-pointer rounded-lg px-2 py-1.5 text-[12.5px] font-semibold text-muted hover:bg-surface">🖼 Зураг
+          <input type="file" accept="image/*" multiple className="sr-only" onChange={(e) => { addFiles(Array.from(e.target.files ?? [])); e.target.value = ''; }} />
+        </label>
+        <button type="button" aria-label="Болих" onClick={() => onState(null)} className="ml-auto grid h-8 w-8 place-items-center rounded-lg text-muted hover:bg-surface">✕</button>
+      </div>
+    </div>
+  );
+}
+
+function AddColumn({ boardId, call }: { boardId: number; call: (fn: () => Promise<unknown>) => Promise<void> }) {
+  const [name, setName] = useState<string | null>(null);
+  const add = async () => {
+    const n = (name ?? '').trim();
+    if (!n) { setName(null); return; }
+    await call(() => api('/api/board/columns', { method: 'POST', json: { action: 'add', boardId, name: n } }));
+    setName('');
+  };
+  if (name === null) return <button type="button" data-column-add onClick={() => setName('')} className="flex h-11 w-[272px] shrink-0 items-center gap-2 rounded-[14px] border border-dashed border-line bg-surface2/60 px-3 text-[13.5px] font-bold text-muted hover:bg-surface2">＋ Багана нэмэх</button>;
+  return (
+    <div className="flex w-[272px] shrink-0 flex-col gap-2 rounded-[14px] border border-line bg-surface2 p-2" data-column-add-form>
+      <input autoFocus value={name} onChange={(e) => setName(e.target.value)} maxLength={120} placeholder="Баганын нэр…" aria-label="Баганын нэр"
+        onKeyDown={(e) => { if (e.key === 'Enter') void add(); if (e.key === 'Escape') setName(null); }}
+        className="h-10 rounded-[10px] border border-accent bg-surface px-2.5 text-[13.5px]" />
+      <div className="flex items-center gap-2">
+        <Button size="sm" variant="primary" onClick={() => void add()} data-column-save>Багана нэмэх</Button>
+        <button type="button" aria-label="Болих" onClick={() => setName(null)} className="ml-auto grid h-8 w-8 place-items-center rounded-lg text-muted hover:bg-surface">✕</button>
+      </div>
+    </div>
+  );
+}
+
+function ArchiveDialog({ boardId, edit, price, onClose, onChanged, onOpen }: { boardId: number; edit: boolean; price: boolean; onClose: () => void; onChanged: () => void; onOpen: (id: number) => void }) {
+  const [page, setPage] = useState(1);
+  const [d, setD] = useState<{ total: number; pageSize: number; items: (CardSummary & { archivedAt: string; archivedByName: string | null })[] } | null>(null);
+  const [err, setErr] = useState<string | null>(null);
+  const load = useCallback(() => api<NonNullable<typeof d>>(`/api/board/${boardId}?archived=${page}`).then(setD).catch((e) => setErr(msg(e))), [boardId, page]);
+  useEffect(() => { void load(); }, [load]);
+  const restore = async (id: number) => {
+    try { await api(`/api/board/cards/${id}`, { method: 'POST', json: { action: 'restore' } }); await load(); onChanged(); } catch (e) { setErr(msg(e)); }
+  };
+  const pages = d ? Math.max(1, Math.ceil(d.total / d.pageSize)) : 1;
+  return (
+    <Modal open onClose={onClose} title="🗄 Архивласан картууд" subtitle={d ? `${d.total} карт` : undefined}>
+      <div className="flex flex-col gap-2 p-4" data-board-archive-list>
+        {err ? <Notice>{err}</Notice> : null}
+        {d && !d.items.length ? <p className="py-6 text-center text-muted">Архив хоосон.</p> : null}
+        {d?.items.map((k) => (
+          <div key={k.id} className="flex items-start gap-2">
+            <button type="button" className="min-w-0 flex-1 text-left" onClick={() => onOpen(k.id)}><CardFace card={k} price={price} /></button>
+            <div className="flex w-[104px] shrink-0 flex-col gap-1 text-[11.5px] text-muted">
+              <span className="[overflow-wrap:anywhere]">{ubDateTime(k.archivedAt)} · {k.archivedByName}</span>
+              {edit ? <Button size="sm" onClick={() => void restore(k.id)} data-card-restore>↩ Сэргээх</Button> : null}
+            </div>
+          </div>
+        ))}
+        {pages > 1 ? (
+          <div className="flex items-center justify-center gap-2 pt-2">
+            <Button size="sm" disabled={page <= 1} onClick={() => setPage(page - 1)}>‹</Button>
+            <span className="text-[13px] text-muted">{page} / {pages}</span>
+            <Button size="sm" disabled={page >= pages} onClick={() => setPage(page + 1)}>›</Button>
+          </div>
+        ) : null}
+      </div>
+    </Modal>
+  );
+}
