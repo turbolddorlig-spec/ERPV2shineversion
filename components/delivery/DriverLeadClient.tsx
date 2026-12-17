@@ -13,7 +13,9 @@ import { PerformanceTab, ChartTab } from '@/components/delivery/LeadStats';
 import { money, ubDateTime } from '@/lib/format';
 import { RURAL, UB_DISTRICTS } from '@/lib/geo';
 
-interface LItem extends OItem { driverId: string | null; driverName: string | null; handover: { id: number; number: string; status: string } | null; district: string | null; province: string }
+interface LItem extends OItem { driverId: string | null; driverName: string | null; handover: { id: number; number: string; status: string } | null; district: string | null; khoroo?: number | null; province: string }
+/** #236: ахлах дүүрэг / хороо засах боломжтой (падаангүй, «Шинэ»/«Оноосон», УБ) */
+const addrEditable = (o: LItem) => (o.status === 'NEW' || o.status === 'ASSIGNED') && !o.handover && o.province === 'Улаанбаатар';
 interface Resp { page: number; pageSize: number; hasMore: boolean; canAssign: boolean; kpi: Record<string, number>; items: LItem[] }
 interface Driver { id: string; name: string; phone: string; load: number }
 
@@ -47,6 +49,7 @@ function AssignView() {
   const [busy, setBusy] = useState(false);
   const [grouped, setGrouped] = useState(false);
   const [byDayOpen, setByDayOpen] = useState(false);
+  const [addrFor, setAddrFor] = useState<LItem | null>(null);
   const req = useRef(0);
 
   const load = useCallback(() => {
@@ -208,6 +211,7 @@ function AssignView() {
                     <div className="font-semibold">{o.phone}{o.extraPhone ? <span className="font-normal text-muted"> · {o.extraPhone}</span> : null}</div>
                     {/* #189 (эзэн): хаяг, санамж бүтэн харагдана (таслахгүй) */}
                     <div className="whitespace-pre-line text-[12.5px] [overflow-wrap:anywhere]">{o.fullAddress}</div>
+                    {canAssign && addrEditable(o) ? <button type="button" data-addr-edit={o.id} onClick={() => setAddrFor(o)} className="mt-0.5 text-[12px] font-semibold text-info hover:underline">✎ Дүүрэг/хороо</button> : null}
                     {o.note ? <OperatorNote text={o.note} className="!line-clamp-none" /> : null}
                   </td>
                   <td className="px-2.5 py-2">
@@ -236,6 +240,7 @@ function AssignView() {
         </div>
       ) : null}
       <ByDayDrawer open={byDayOpen} onClose={() => setByDayOpen(false)} />
+      {addrFor ? <AddressDialog o={addrFor} onClose={() => setAddrFor(null)} onSaved={(t) => { setAddrFor(null); setFlash(t); void load(); }} /> : null}
     </div>
   );
 }
@@ -301,20 +306,27 @@ function ByDayDrawer({ open, onClose }: { open: boolean; onClose: () => void }) 
 
 /** Ахлах жолооч: «Бүх захиалга» (хуваарилах) · «Жолоочийн гүйцэтгэл» · «График» (хуучин шиг) */
 export function DriverLeadClient() {
-  const [tab, setTab] = useState<'orders' | 'zones' | 'performance' | 'chart'>('orders');
+  const [tab, setTab] = useState<'orders' | 'flags' | 'zones' | 'performance' | 'chart'>('orders');
   const [drivers, setDrivers] = useState<{ id: string; name: string }[]>([]);
+  // #236: «Миний бүс биш» — тоо (минут тутам)
+  const [flagCount, setFlagCount] = useState(0);
+  const loadFlagCount = useCallback(() => api<{ count: number }>('/api/driver-lead/flags?count=1').then((r) => setFlagCount(r.count)).catch(() => undefined), []);
+  useEffect(() => { void loadFlagCount(); const t = setInterval(() => { if (document.visibilityState === 'visible') void loadFlagCount(); }, 60_000); return () => clearInterval(t); }, [loadFlagCount]);
   useEffect(() => { if (tab !== 'orders' && !drivers.length) api<{ items: { id: string; name: string }[] }>('/api/driver-lead/drivers').then((r) => setDrivers(r.items)).catch(() => undefined); }, [tab, drivers.length]);
   return (
     <div className="flex flex-col gap-3">
       <div data-page-band className="page-band rounded-[16px] px-4 py-3.5 shadow-card md:px-5 md:py-4"><h1 className="text-[24px] font-extrabold tracking-tight">Ахлах жолооч</h1><p className="band-sub text-[12.5px]">Жолооч хуваарилалт болон гүйцэтгэл</p></div>
       <StrayAlert />
       <div className="flex gap-1.5 overflow-x-auto" role="tablist" data-overflow-ok>
-        {([['orders', 'Бүх захиалга'], ['zones', '🗺 Жолоочийн бүс'], ['performance', 'Жолоочийн гүйцэтгэл'], ['chart', 'График']] as const).map(([k, l]) => (
-          <button key={k} role="tab" aria-selected={tab === k} onClick={() => setTab(k)}
-            className={clsx('h-10 shrink-0 rounded-full border px-4 text-[13.5px] font-bold', tab === k ? 'border-ink bg-ink text-on-ink' : 'border-line bg-surface text-muted')}>{l}</button>
+        {([['orders', 'Бүх захиалга'], ['flags', '🚩 Миний бүс биш'], ['zones', '🗺 Жолоочийн бүс'], ['performance', 'Жолоочийн гүйцэтгэл'], ['chart', 'График']] as const).map(([k, l]) => (
+          <button key={k} role="tab" aria-selected={tab === k} onClick={() => setTab(k)} data-lead-tab={k}
+            className={clsx('inline-flex h-10 shrink-0 items-center gap-1.5 rounded-full border px-4 text-[13.5px] font-bold',
+              tab === k ? 'border-ink bg-ink text-on-ink' : k === 'flags' && flagCount ? 'border-bad bg-bad-soft text-bad-ink' : 'border-line bg-surface text-muted')}>
+            {l}{k === 'flags' && flagCount ? <span data-flag-count className={clsx('rounded-full bg-bad px-1.5 text-[12px] font-extrabold text-white', tab !== k && 'animate-pulse')}>{flagCount}</span> : null}
+          </button>
         ))}
       </div>
-      {tab === 'orders' ? <><AutoAssignBar /><AssignView /></> : tab === 'zones' ? <ZonesTab /> : tab === 'performance' ? <PerformanceTab drivers={drivers} /> : <ChartTab drivers={drivers} />}
+      {tab === 'orders' ? <><AutoAssignBar /><AssignView /></> : tab === 'flags' ? <FlagsView onChange={loadFlagCount} /> : tab === 'zones' ? <ZonesTab /> : tab === 'performance' ? <PerformanceTab drivers={drivers} /> : <ChartTab drivers={drivers} />}
     </div>
   );
 }
@@ -346,6 +358,101 @@ function StrayAlert() {
         </div>
       ))}
       {msgText ? <span className="font-semibold text-ink">{msgText}</span> : null}
+    </div>
+  );
+}
+
+
+/** #236: ахлах жолооч дүүрэг / хороо засах (хороо заавал биш) */
+function AddressDialog({ o, onClose, onSaved }: { o: LItem; onClose: () => void; onSaved: (text: string) => void }) {
+  const [district, setDistrict] = useState(o.district ?? '');
+  const [khoroo, setKhoroo] = useState(o.khoroo ? String(o.khoroo) : '');
+  const [busy, setBusy] = useState(false); const [err, setErr] = useState<string | null>(null);
+  const max = UB_DISTRICTS[district] ?? 0;
+  async function save() {
+    setBusy(true); setErr(null);
+    try {
+      const r = await api<{ changed: boolean; fullAddress: string }>('/api/driver-lead/address', { method: 'POST', json: { id: o.id, version: o.version, district, khoroo: khoroo || null } });
+      onSaved(r.changed ? `№${o.number} — ${district}${khoroo ? `, ${khoroo}-р хороо` : ', хороо тодорхойгүй'} боллоо` : `№${o.number} — өөрчлөлтгүй`);
+    } catch (e) { setErr(msg(e)); } finally { setBusy(false); }
+  }
+  return (
+    <Modal open onClose={onClose} title={`№${o.number} — дүүрэг / хороо`} subtitle="Дэлгэрэнгүй хаяг, утас, бараа өөрчлөгдөхгүй"
+      footer={<><Button variant="ghost" onClick={onClose}>Болих</Button><Button variant="dark" loading={busy} disabled={!district} onClick={save}>Хадгалах</Button></>}>
+      <div data-addr-dialog className="flex flex-col gap-3">
+        <p className="rounded-lg bg-surface2 px-3 py-2 text-[13px] [overflow-wrap:anywhere]">📍 {o.fullAddress}</p>
+        <label className="flex flex-col gap-1 text-[13px] font-semibold">Дүүрэг
+          <select aria-label="Дүүрэг сонгох" value={district} onChange={(e) => { setDistrict(e.target.value); setKhoroo(''); }} className={clsx(fsel, 'h-10')}>
+            <option value="">— Дүүрэг —</option>{Object.keys(UB_DISTRICTS).map((d) => <option key={d} value={d}>{d}</option>)}
+          </select>
+        </label>
+        <label className="flex flex-col gap-1 text-[13px] font-semibold">Хороо (заавал биш)
+          <select aria-label="Хороо сонгох" value={khoroo} disabled={!district} onChange={(e) => setKhoroo(e.target.value)} className={clsx(fsel, 'h-10')}>
+            <option value="">Хороо тодорхойгүй</option>{Array.from({ length: max }, (_, i) => i + 1).map((n) => <option key={n} value={n}>{n}-р хороо</option>)}
+          </select>
+        </label>
+        {err ? <Notice>{err}</Notice> : null}
+      </div>
+    </Modal>
+  );
+}
+
+/** #236 (эзэн): жолооч «🚩 Миний бүс биш» дарсан захиалгууд — буцаах / өөр жолоочид / хаяг засах. Юу ч хийхгүй бол жолоочид хэвээр. */
+interface FItem extends LItem { flag: { id: number; driverName: string; note: string | null; createdAt: string } }
+function FlagsView({ onChange }: { onChange: () => void }) {
+  const [page, setPage] = useState(1);
+  const [d, setD] = useState<{ items: FItem[]; hasMore: boolean; count: number; canAssign: boolean } | null>(null);
+  const [drivers, setDrivers] = useState<Driver[]>([]);
+  const [err, setErr] = useState<string | null>(null); const [flash, setFlash] = useState<string | null>(null);
+  const [busy, setBusy] = useState<number | null>(null);
+  const [addrFor, setAddrFor] = useState<LItem | null>(null);
+  const load = useCallback(() => api<NonNullable<typeof d>>(`/api/driver-lead/flags?page=${page}`).then((r) => { setD(r); setErr(null); }).catch((e) => setErr(msg(e))), [page]);
+  useEffect(() => { void load(); }, [load]);
+  useEffect(() => { api<{ items: Driver[] }>(`/api/driver-lead/drivers?date=${ubToday(1)}`).then((r) => setDrivers(r.items)).catch(() => undefined); }, []);
+  const after = async (t: string) => { setFlash(t); await load(); onChange(); };
+  async function giveBack(o: FItem) {
+    setBusy(o.id); setErr(null);
+    try { await api('/api/driver-lead/flags', { method: 'POST', json: { action: 'return', id: o.flag.id } }); await after(`№${o.number} — ${o.flag.driverName}-д буцаалаа (тэр хүргэнэ)`); }
+    catch (e) { setErr(msg(e)); void load(); } finally { setBusy(null); }
+  }
+  async function reassign(o: FItem, driverId: string) {
+    setBusy(o.id); setErr(null);
+    try {
+      const r = await api<{ assigned: unknown[]; skipped: { number: string; reason: string }[] }>('/api/driver-lead/assign', { method: 'POST', json: { ids: [o.id], driverId } });
+      if (r.skipped.length) setErr(`№${o.number} — ${r.skipped[0]!.reason}`);
+      await after(r.assigned.length ? `№${o.number} — ${drivers.find((x) => x.id === driverId)?.name ?? ''}-д хуваарилагдлаа` : '');
+    } catch (e) { setErr(msg(e)); void load(); } finally { setBusy(null); }
+  }
+  return (
+    <div data-flags-view className="flex flex-col gap-3 text-[13px]">
+      <p className="rounded-xl border border-line bg-surface2 px-3 py-2 text-[12.5px] text-muted">Жолооч «Миний бүс биш» гэж дарсан захиалга. <b>↩ Жолоочид буцаах</b> — тэр жолооч хүргэнэ; эсвэл өөр жолоочид хуваарилна. Юу ч хийхгүй бол захиалга тэр жолоочид хэвээр (ердийнхөөрөө авч явна).</p>
+      {flash ? <Notice tone="ok">{flash}</Notice> : null}{err ? <Notice>{err}</Notice> : null}
+      {!d ? <p className="py-6 text-center text-muted">Ачаалж байна…</p> : !d.items.length ? <p className="rounded-xl border border-line bg-surface p-8 text-center text-muted">«Миний бүс биш» захиалга алга 👍</p> : (
+        <ul className="flex flex-col gap-2">
+          {d.items.map((o) => (
+            <li key={o.flag.id} data-flag-row={o.id} className="flex min-w-0 flex-col gap-2 rounded-xl border border-bad/30 bg-surface p-3 lg:flex-row lg:items-start lg:gap-4">
+              <div className="flex min-w-0 flex-col gap-1 lg:flex-1">
+                <div className="flex flex-wrap items-center gap-2"><b className="text-[14.5px]">№{o.number}</b><StatusChip o={o} />{o.handover ? <span className="rounded bg-info-soft px-1 text-[11px] font-bold text-info">{o.handover.number}</span> : null}<span className="text-[12px] text-muted">{md(o.deliveryDate)}</span></div>
+                <div className="font-semibold">{o.phone}{o.extraPhone ? <span className="font-normal text-muted"> · {o.extraPhone}</span> : null}</div>
+                <div className="whitespace-pre-line [overflow-wrap:anywhere]">📍 {o.fullAddress}</div>
+                {d.canAssign && addrEditable(o) ? <button type="button" data-addr-edit={o.id} onClick={() => setAddrFor(o)} className="self-start text-[12.5px] font-semibold text-info hover:underline">✎ Дүүрэг/хороо засах</button> : null}
+                {o.note ? <OperatorNote text={o.note} className="!line-clamp-none" /> : null}
+                <div className="rounded-lg bg-bad-soft px-2.5 py-1.5 text-bad-ink [overflow-wrap:anywhere]">🚩 <b>{o.flag.driverName}</b>: «Миний бүс биш»{o.flag.note ? ` — ${o.flag.note}` : ''} <span className="text-[11.5px] opacity-80">· {ubDateTime(o.flag.createdAt)}</span></div>
+              </div>
+              {d.canAssign ? (
+                <div className="flex flex-wrap items-center gap-2 lg:shrink-0 lg:flex-col lg:items-stretch">
+                  <Button size="sm" data-flag-return loading={busy === o.id} onClick={() => giveBack(o)}>↩ Жолоочид буцаах</Button>
+                  <DriverSelect drivers={drivers.filter((x) => x.id !== o.driverId)} value="" onChange={(v) => { if (v) void reassign(o, v); }} disabled={busy === o.id} />
+                </div>
+              ) : null}
+            </li>
+          ))}
+        </ul>
+      )}
+      {d && (page > 1 || d.hasMore) ? (
+        <div className="flex items-center justify-center gap-2"><Button size="sm" disabled={page <= 1} onClick={() => setPage(page - 1)}>‹</Button><span>{page}-р хуудас</span><Button size="sm" disabled={!d.hasMore} onClick={() => setPage(page + 1)}>›</Button></div>
+      ) : null}
+      {addrFor ? <AddressDialog o={addrFor} onClose={() => setAddrFor(null)} onSaved={(t) => { setAddrFor(null); void after(t); }} /> : null}
     </div>
   );
 }

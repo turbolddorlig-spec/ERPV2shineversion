@@ -7,6 +7,7 @@ import { RURAL, UB_DISTRICTS } from '../../geo';
 import { dateOnly, ubDay, ubDayStart, ubHour, ubHourNow, ymdOf, isYmd } from '../../ubdate';
 import { inTx, orderSettings, type UserActor } from '../orders/core';
 import { bustCounts, searchIds, serializeOrder } from '../orders/queries';
+import { closeFlagsOnAssign } from './zone-flag';
 import { addDays, addToHandover, assertLockedDrivers, cleanYmd, isGiven, lockDrivers, lockOrders, removeFromHandover, type Tx } from './core';
 
 /**
@@ -207,6 +208,7 @@ async function assignChunk(actor: UserActor, ids: number[], driver: { id: string
       // «Тэр өдрийн падаан өгөгдсөн тул маргааш» тэмдэг хэвээр (дэлгэцэнд харуулдаг)
       const placed = { ...placed0, movedNextDay: placed0.movedNextDay || (d0 <= today && overdue!.moved) };
       await tx.order.update({ where: { id: o.id }, data: { status: 'ASSIGNED', driverId: driver.id, driverName: driver.name, assignedAt: new Date(), outForDeliveryAt: null, version: { increment: 1 } } });
+      await closeFlagsOnAssign(tx, o.id, actor.name); // #236: «Миний бүс биш» — дахин хуваарилсан
       // #228: автомат хуваарилалт — түүхэнд «Автоматаар оноосон (бүс / түүх)»
       const autoWhy = opts.auto?.get(o.id);
       await writeAudit(actor, opts.pickup ? 'order.picked_up' : autoWhy ? 'order.auto_assigned' : 'order.assigned', 'Order', String(o.id), {

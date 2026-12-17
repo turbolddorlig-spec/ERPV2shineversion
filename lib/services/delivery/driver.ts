@@ -10,6 +10,7 @@ import { inTx, lockOrder, requireReason, type UserActor } from '../orders/core';
 import { bustCounts, serializeOrder } from '../orders/queries';
 import { skipMeta } from '../orders/meta';
 import { assignCore } from './assign';
+import { myFlags } from './zone-flag';
 import { addDays, assertLockedDrivers, driverLocationId, isGiven, lockOrderDrivers, primaryWarehouse, removeFromHandover, type Tx } from './core';
 import { assertDayOpen } from '../accounting/lock';
 import { syncShortageDebts } from '../accounting/debts';
@@ -656,6 +657,8 @@ export async function driverOrders(actor: UserActor, tabIn?: string) {
     UNION ALL SELECT 'postponed', count(*)::int FROM "Order" WHERE "postponedByDriverId" = ${me}::uuid AND "postponedAt" >= ${t0} AND "postponedAt" < ${t1} AND status = 'NEW' AND "driverId" IS NULL
     UNION ALL SELECT 'tomorrow', count(*)::int FROM "Order" WHERE "driverId" = ${me}::uuid AND status = 'ASSIGNED' AND "deliveryDate" = ${dateOnly(addDays(today, 1))}::date AND NOT (id = ANY(${ahead}::int[]))`;
   const c = Object.fromEntries(counts.map((x) => [x.k, x.n])) as Record<string, number>;
+  const givenIds = new Set((await db.handover.findMany({ where: { id: { in: rows.map((o) => o.handoverId).filter((x): x is number => !!x) } }, select: { id: true, status: true } })).filter((h) => isGiven(h.status)).map((h) => h.id));
+  const flags = await myFlags(me, rows.filter((o) => o.status === 'ASSIGNED' && o.driverId === me).map((o) => o.id)); // #236
   // Тоо ба мөнгө — нягтлангийн тооцоотой нэг томьёо (computeDay)
   // #168: өнөөдөр өгөгдсөн маргаашийн падаан ч нэмэгдэнэ (тооцоо нь падааныхаа өдрөөр)
   const aheadDays = ahead.length ? (await db.handover.findMany({ where: { driverId: me, date: { gt: dateOnly(today) }, status: { in: ['HANDED_OVER', 'RECEIVED'] } }, select: { date: true } })).map((h) => ymdOf(h.date)) : [];
@@ -681,6 +684,7 @@ export async function driverOrders(actor: UserActor, tabIn?: string) {
         fromPrevDay: o.status !== 'DELIVERED' && o.status !== 'CANCELLED' && !dayIds.includes(o.id) && ymdOf(o.deliveryDate) < today,
         issueLabel: o.issueType ? ISSUE_LABEL[o.issueType] : null,
         paymentLabel: o.deliveryPayment ? PAYMENT_LABEL[o.deliveryPayment] : null,
+        zoneFlag: flags.get(o.id) ?? null,
         can: {
           deliver: mine && o.status === 'OUT_FOR_DELIVERY' && o.issueStatus !== 'PENDING',
           cancel: mine && o.status === 'OUT_FOR_DELIVERY' && o.issueStatus !== 'PENDING',
@@ -689,6 +693,8 @@ export async function driverOrders(actor: UserActor, tabIn?: string) {
           issue: mine && o.status === 'OUT_FOR_DELIVERY' && o.issueStatus !== 'PENDING',
           undoDelivery: mine && o.status === 'DELIVERED',
           redeliver: mine && o.status === 'CANCELLED' && !!o.outForDeliveryAt && ['DRIVER_CANCELLED', 'ISSUE'].includes(o.cancelReason ?? ''),
+          // #236: «Миний бүс биш» — оноосон, падаан агуулахаас өгөгдөөгүй, ахлах буцаагаагүй
+          notMine: mine && o.status === 'ASSIGNED' && !givenIds.has(o.handoverId ?? -1) && !flags.has(o.id),
           undoPostpone: postponedByMe && !o.driverId && !!o.postponedAt && o.postponedAt >= t0,
         },
       };

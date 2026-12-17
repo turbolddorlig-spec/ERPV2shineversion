@@ -202,7 +202,9 @@ describe('цуцлах, маргааш', () => {
     await err(DR.postponeOrder(drv, b, {}), 409, 'not_received');
     await err(DR.reportIssue(drv, b, { type: 'WRONG_NUMBER' }), 409, 'not_received');
     const card = (await DR.driverOrders(drv, 'tomorrow')).items.find((x) => x.id === b)!;
-    expect([card.goodsHidden, card.lines.length, card.total, Object.values(card.can).some(Boolean)]).toEqual([true, 0, 0, false]);
+    // #236: падаан өгөгдөөгүй тул зөвхөн «Миний бүс биш» дарж болно
+    const { notMine, ...rest } = card.can as Record<string, boolean>;
+    expect([card.goodsHidden, card.lines.length, card.total, Object.values(rest).some(Boolean), notMine]).toEqual([true, 0, 0, false, true]);
     expect(await db.stockReservation.count({ where: { orderId: b } })).toBe(1);
     expect((await db.handoverOrder.findFirstOrThrow({ where: { handoverId: h.id, orderId: b } })).removedAt).toBeNull();
     await recOk();

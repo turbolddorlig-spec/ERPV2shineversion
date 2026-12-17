@@ -25,8 +25,10 @@ interface DOrder {
   deliveryPayment: string | null; paymentLabel: string | null; collectAmount: number | null; deliveryNote: string | null;
   issueStatus: string | null; issueLabel: string | null; issueNote: string | null; issueResolveNote: string | null;
   cancelNote: string | null; fromPrevDay: boolean; goodsHidden?: boolean; postponedByName: string | null; driverName: string | null;
+  /** #236: «Миний бүс биш» — OPEN (ахлахад мэдэгдсэн) | RETURNED (ахлах буцаасан) */
+  zoneFlag?: 'OPEN' | 'RETURNED' | null;
   lines: Line[];
-  can: { deliver: boolean; cancel: boolean; postpone: boolean; postponeLocked: boolean; issue: boolean; undoDelivery: boolean; redeliver: boolean; undoPostpone: boolean };
+  can: { deliver: boolean; cancel: boolean; postpone: boolean; postponeLocked: boolean; issue: boolean; undoDelivery: boolean; redeliver: boolean; undoPostpone: boolean; notMine?: boolean };
 }
 interface ListResp { tab: string; today: string; nightShift?: boolean; counts: { delivery: number; delivered: number; cancelled: number; postponed: number; tomorrow: number }; money: { cash: number; bank: number; unpaid: number; prepaid: number }; items: DOrder[] }
 interface GItem { variantId: number; code: string; name: string; label: string; thumb: string | null; balance: number; held: number; returnable: number; extra?: number; sold?: number }
@@ -153,6 +155,35 @@ function MoneyTile({ l, v, tone }: { l: string; v: number; tone: 'ok' | 'info' |
   return <div className="rounded-[12px] border border-line bg-surface px-3 py-2"><div className="text-[11.5px] font-semibold text-subtle">{l}</div><div className={clsx('text-[17px] font-extrabold', c)}>{money(v)}</div></div>;
 }
 
+/** #236 (эзэн): «🚩 Миний бүс биш» — захиалга жолоочид хэвээр; ахлах буцаах эсвэл өөр жолоочид хуваарилна */
+function ZoneFlagBox({ o, onDirect }: { o: DOrder; onDirect: (o: DOrder, a: string, b?: Record<string, unknown>, done?: string) => Promise<void> }) {
+  const [open, setOpen] = useState(false); const [note, setNote] = useState(''); const [busy, setBusy] = useState(false); const [err, setErr] = useState<string | null>(null);
+  if (o.zoneFlag === 'OPEN') return <p data-zone-flag="open" className="rounded-[10px] bg-warn-soft px-3 py-2 text-[13.5px] font-semibold text-warn-ink">🚩 Ахлахад мэдэгдсэн — шийдэх хүртэл захиалга танд байна</p>;
+  if (o.zoneFlag === 'RETURNED') return <p data-zone-flag="returned" className="rounded-[10px] bg-info-soft px-3 py-2 text-[13.5px] font-semibold text-info">↩ Ахлах буцаасан — та хүргэнэ</p>;
+  if (!o.can.notMine) return null;
+  async function send() {
+    setBusy(true); setErr(null);
+    try { await onDirect(o, 'not-mine', { note }, `№${o.number} — ахлахад мэдэгдлээ`); setOpen(false); } catch (e) { setErr(msg(e)); } finally { setBusy(false); }
+  }
+  return (
+    <>
+      <Button data-not-mine onClick={() => setOpen(true)} className="self-start">🚩 Миний бүс биш</Button>
+      {open ? (
+        <Modal open onClose={() => setOpen(false)} title={`№${o.number} — миний бүс биш`} subtitle="Ахлах жолоочид мэдэгдэнэ. Шийдэх хүртэл захиалга танд үлдэнэ."
+          footer={<><Button variant="ghost" onClick={() => setOpen(false)}>Болих</Button><Button variant="dark" loading={busy} onClick={send}>Мэдэгдэх</Button></>}>
+          <div className="flex flex-col gap-2">
+            <p className="text-[13.5px] [overflow-wrap:anywhere]">📍 {o.fullAddress}</p>
+            <label className="flex flex-col gap-1 text-[13px] font-semibold">Тайлбар (заавал биш)
+              <textarea value={note} onChange={(e) => setNote(e.target.value.slice(0, 300))} rows={2} placeholder="жишээ нь: Баянзүрх 26 — миний бүс биш" className="rounded-lg border border-line bg-surface px-3 py-2 text-[14px] font-normal" />
+            </label>
+            {err ? <Notice>{err}</Notice> : null}
+          </div>
+        </Modal>
+      ) : null}
+    </>
+  );
+}
+
 function OrderCard({ o, onAct, onDirect, onRoute }: { o: DOrder; onAct: (k: 'deliver' | 'cancel' | 'postpone' | 'issue' | 'undo') => void; onDirect: (o: DOrder, a: string, b?: Record<string, unknown>, done?: string) => Promise<void>; onRoute: () => void }) {
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
@@ -182,6 +213,7 @@ function OrderCard({ o, onAct, onDirect, onRoute }: { o: DOrder; onAct: (k: 'del
         <p className="select-text text-[14px] leading-snug [overflow-wrap:anywhere]">📍 {o.fullAddress}</p>
         {o.note ? <OperatorNote text={o.note} className="!block text-[13px]" /> : null}
         <p className="rounded-[10px] bg-surface2 px-3 py-2 text-center text-[13px] text-muted">Барааг авснаас хойш бүх мэдээлэл харагдана</p>
+        <ZoneFlagBox o={o} onDirect={onDirect} />
         {err ? <Notice>{err}</Notice> : null}
       </li>
     );

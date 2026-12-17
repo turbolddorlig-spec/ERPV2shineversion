@@ -1865,3 +1865,19 @@ model MetaSpendDay {
   @@id([campaignId, day])
   @@index([day])
 }
+
+/// #236: жолооч «Миний бүс биш» дарсан захиалга. status: OPEN (ахлахад) | RETURNED (ахлах жолоочид буцаасан) | REASSIGNED (өөр жолоочид / дахин хуваарилсан)
+model ZoneFlag {
+  id             Int       @id @default(autoincrement())
+  orderId        Int
+  driverId       String    @db.Uuid
+  driverName     String
+  note           String?
+  status         String    @default("OPEN")
+  createdAt      DateTime  @default(now())
+  resolvedAt     DateTime?
+  resolvedByName String?
+
+  @@unique([orderId, driverId])
+  @@index([status, createdAt])
+}
