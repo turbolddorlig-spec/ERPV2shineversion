@@ -1655,9 +1655,12 @@ export async function pageShortView(actor: UserActor) {
  * нэр, код, зураг, боломжтой ширхэг, өдрийн хурд, нөөц хоног, өнгө бүрээр, «Захиалсан» тэмдэг.
  * tab: need (🔴 яаралтай / 🟠 татах / ⏰ хоцорсон) | ordered (🚚 захиалсан) | all
  */
-export async function reorderBoard(actor: UserActor, p: { tab?: string; q?: string; page?: number }) {
+export async function reorderBoard(actor: UserActor, p: { tab?: string; q?: string; page?: number; board?: boolean }) {
   assertReorder(actor);
-  const [m, cfg] = await Promise.all([ownerReorder(), getConfig()]);
+  const [m0, cfg, hid] = await Promise.all([ownerReorder(), getConfig(), p.board ? db.reorderHidden.findMany({ select: { productId: true } }) : Promise.resolve([])]);
+  // #237 (эзэн): самбарын «🔴 Татах» баганаас нуусан бараа — Татах / Дахин тасрах / Захиалсан-д гарахгүй, «Нуусан» табд
+  const hiddenIds = new Set(hid.map((x) => x.productId));
+  const m = hiddenIds.size ? new Map([...m0].filter(([id]) => !hiddenIds.has(id))) : m0;
   const tab = p.tab === 'ordered' || p.tab === 'all' || p.tab === 'again' ? p.tab : 'need';
   const RANK: Record<ReorderLevel, number> = { URGENT: 5, LATE: 4, ORDER: 3, ORDERED: 2, OK: 1 };
   // #213 (эзэн): «Дахин тасрах» — захиалсан ч ирэх ачаа нь хүрэлцэхгүй, дараагийн татах өдөр нь againDays хоногт (эсвэл өнгөрсөн) бараа
@@ -1673,7 +1676,8 @@ export async function reorderBoard(actor: UserActor, p: { tab?: string; q?: stri
   if (tab === 'again') list.sort((a, b) => nextOf(a)!.localeCompare(nextOf(b)!) || a.productId - b.productId);
   else list.sort((a, b) => RANK[b.level] - RANK[a.level] || (a.days ?? 1e9) - (b.days ?? 1e9));
   const page = Math.max(1, Math.floor(Number(p.page) || 1)); const size = 50;
-  const counts = { need: [...m.values()].filter((x) => NEEDS.includes(x.level)).length, ordered: [...m.values()].filter((x) => x.level === 'ORDERED' || x.level === 'LATE' || !!x.order).length, again: [...m.values()].filter(isAgain).length };
+  const counts = { need: [...m.values()].filter((x) => NEEDS.includes(x.level)).length, ordered: [...m.values()].filter((x) => x.level === 'ORDERED' || x.level === 'LATE' || !!x.order).length, again: [...m.values()].filter(isAgain).length, ...(p.board ? { hidden: hiddenIds.size } : {}) };
+  if (p.board && p.tab === 'hidden') return hiddenReorder(m0, hiddenIds, { q: p.q, page: p.page, againDays: cfg.againDays, counts });
   const { mediaUrl } = await import('../storage');
   return {
     tab, page, total: list.length, pages: Math.max(1, Math.ceil(list.length / size)), counts, today: ubDay(), againDays: cfg.againDays,
@@ -1683,6 +1687,97 @@ export async function reorderBoard(actor: UserActor, p: { tab?: string; q?: stri
         id: x.productId, code: pr?.code ?? '', name: pr?.name ?? `#${x.productId}`, thumb: pr?.images[0] ? mediaUrl(pr.images[0].fileKey, 'sm') : null,
         level: x.level, available: x.available, pace: x.pace, days: x.days, runOutDay: x.runOutDay, worstLabel: x.worstLabel, order: x.order, plan: x.plan, suggestQty: x.suggestQty, nextOrderDay: nextOf(x),
         variants: x.variants.map((v) => ({ variantId: v.variantId, label: v.label, available: v.available, pace: v.pace, days: v.days, level: v.level, order: v.order, plan: v.plan ?? null })),
+      };
+    }),
+  };
+}
+
+/** #237: «Нуусан» таб — нуусан бараа (нөөцийн тооцоо байхгүй бол үлдэгдэл 0 / OK) */
+async function hiddenReorder(m: Map<number, ReorderInfo>, ids: Set<number>, p: { q?: string; page?: number; againDays: number; counts: { need: number; ordered: number; again: number } }) {
+  const q = String(p.q ?? '').trim();
+  const where: Prisma.ProductWhereInput = { id: { in: [...ids] }, ...(q ? { OR: [{ name: { contains: q, mode: 'insensitive' } }, { code: { contains: q, mode: 'insensitive' } }] } : {}) };
+  const size = 50; const page = Math.max(1, Math.floor(Number(p.page) || 1));
+  const [total, products] = await Promise.all([
+    db.product.count({ where }),
+    db.product.findMany({ where, orderBy: { id: 'desc' }, skip: (page - 1) * size, take: size, select: { id: true, code: true, name: true, images: { where: { isMain: true }, take: 1, select: { fileKey: true } } } }),
+  ]);
+  const { mediaUrl } = await import('../storage');
+  return {
+    tab: 'hidden', page, total, pages: Math.max(1, Math.ceil(total / size)), counts: { ...p.counts, hidden: ids.size }, today: ubDay(), againDays: p.againDays,
+    rows: products.map((pr) => {
+      const x = m.get(pr.id);
+      return {
+        id: pr.id, code: pr.code, name: pr.name, thumb: pr.images[0] ? mediaUrl(pr.images[0].fileKey, 'sm') : null,
+        level: x?.level ?? 'OK', available: x?.available ?? 0, pace: x?.pace ?? 0, days: x?.days ?? null, worstLabel: x?.worstLabel ?? null, order: x?.order ?? null, suggestQty: x?.suggestQty ?? 0, nextOrderDay: null,
+      };
+    }),
+  };
+}
+
+/** #237: «🔴 Татах» баганаас барааг нуух / буцаах (бүх хүнд). Үлдэгдэл, сануулга, «Бараа татах» хуудсанд нөлөөлөхгүй */
+export async function setReorderHidden(actor: UserActor, b: { id?: unknown; hidden?: unknown }) {
+  assertReorder(actor);
+  const productId = Number(b.id);
+  if (!Number.isInteger(productId) || productId <= 0) throw badRequest('Бараа сонгоно уу');
+  const p = await db.product.findUnique({ where: { id: productId }, select: { code: true, name: true } });
+  if (!p) throw notFound('Бараа олдсонгүй');
+  const hidden = !!b.hidden;
+  await db.$transaction(async (tx) => {
+    if (hidden) {
+      const ex = await tx.reorderHidden.findUnique({ where: { productId } });
+      if (ex) return;
+      await tx.reorderHidden.create({ data: { productId, hiddenById: actor.id, hiddenByName: actor.name } });
+    } else {
+      const r = await tx.reorderHidden.deleteMany({ where: { productId } });
+      if (!r.count) return;
+    }
+    await writeAudit(actor, hidden ? 'reorder.hidden' : 'reorder.unhidden', 'Product', String(productId), { product: `${p.code} ${p.name}` }, tx);
+  });
+  return { ok: true, hidden };
+}
+
+/**
+ * #237 (эзэн): самбарын хамгийн ард «💤 Бүүстгүй бараа» — идэвхтэй, одоо бүүст 0 бараа, үлдэгдэл ихээс бага.
+ * Үлдэгдэл = агуулахын нийт − нөөцлөгдсөн (productStockTotals-тай адил). Зөвхөн уншина.
+ */
+export async function unboostedProducts(actor: UserActor, p: { q?: string; page?: number }) {
+  assertReorder(actor);
+  const q = String(p.q ?? '').trim().slice(0, 100);
+  const like = `%${q.replace(/[\\%_]/g, (c) => `\\${c}`)}%`;
+  const size = 50; const page = Math.max(1, Math.floor(Number(p.page) || 1));
+  const filter = q ? Prisma.sql`AND (p.name ILIKE ${like} OR p.code ILIKE ${like})` : Prisma.empty;
+  const base = Prisma.sql`FROM "Product" p
+    WHERE p.status = 'ACTIVE' AND NOT EXISTS (SELECT 1 FROM "ProductMarketing" pm WHERE pm."productId" = p.id AND pm.zones > 0) ${filter}`;
+  const [cnt, rows] = await Promise.all([
+    db.$queryRaw<{ n: number }[]>`SELECT count(*)::int AS n ${base}`,
+    db.$queryRaw<{ id: number; code: string; name: string; available: number }[]>`
+      WITH x AS (SELECT p.id, p.code, p.name ${base}),
+      s AS (
+        SELECT v."productId", sum(b.qty)::int AS q FROM "StockBalance" b JOIN "StockLocation" l ON l.id = b."locationId" JOIN "ProductVariant" v ON v.id = b."variantId"
+        WHERE l.kind = 'WAREHOUSE' AND v."productId" IN (SELECT id FROM x) GROUP BY 1),
+      r AS (
+        SELECT v."productId", sum(r.qty)::int AS q FROM "StockReservation" r JOIN "ProductVariant" v ON v.id = r."variantId"
+        WHERE v."productId" IN (SELECT id FROM x) GROUP BY 1)
+      SELECT x.id, x.code, x.name, (COALESCE(s.q, 0) - COALESCE(r.q, 0))::int AS available
+      FROM x LEFT JOIN s ON s."productId" = x.id LEFT JOIN r ON r."productId" = x.id
+      ORDER BY 4 DESC, x.id DESC LIMIT ${size} OFFSET ${(page - 1) * size}`,
+  ]);
+  const ids = rows.map((r) => r.id);
+  const [imgs, m] = await Promise.all([
+    ids.length ? db.productImage.findMany({ where: { productId: { in: ids }, isMain: true }, select: { productId: true, fileKey: true } }) : Promise.resolve([]),
+    computeReorder(),
+  ]);
+  const im = new Map(imgs.map((x) => [x.productId, x.fileKey]));
+  const { mediaUrl } = await import('../storage');
+  const total = cnt[0]?.n ?? 0;
+  return {
+    page, total, pages: Math.max(1, Math.ceil(total / size)),
+    rows: rows.map((r) => {
+      const x = m.get(r.id);
+      const f = im.get(r.id);
+      return {
+        id: r.id, code: r.code, name: r.name, thumb: f ? mediaUrl(f, 'sm') : null,
+        level: x?.level ?? 'OK', available: r.available, pace: x?.pace ?? 0, days: x?.days ?? null, worstLabel: null, order: x?.order ?? null, suggestQty: x?.suggestQty ?? 0, nextOrderDay: null,
       };
     }),
   };

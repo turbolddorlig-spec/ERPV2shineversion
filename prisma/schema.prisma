@@ -1706,6 +1706,8 @@ model Board {
   shopId    Int?     @unique
   rev       Int      @default(0)
   createdAt DateTime @default(now())
+  /// #237: «🔴 Татах» баганыг бүх хүнээс нуусан (СА)
+  reorderHidden Boolean @default(false)
 
   columns BoardColumn[]
   cards   BoardCard[]
@@ -1880,4 +1882,12 @@ model ZoneFlag {
 
   @@unique([orderId, driverId])
   @@index([status, createdAt])
+}
+
+/// #237: «🔴 Татах» баганаас нуусан бараа (бүх хүнд; «Нуусан» табаас буцаана). Үлдэгдэл, сануулгад нөлөөлөхгүй
+model ReorderHidden {
+  productId    Int      @id
+  hiddenAt     DateTime @default(now())
+  hiddenById   String?  @db.Uuid
+  hiddenByName String?
 }

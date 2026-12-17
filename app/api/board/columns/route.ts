@@ -1,7 +1,7 @@
 import type { NextRequest } from 'next/server';
 import { errorResponse, json, requireApiUser } from '@/lib/http';
 import { notFound } from '@/lib/errors';
-import { addColumn, columnViewers, moveColumn, removeColumn, renameColumn, setColumnMarksOrdered, setColumnResetsDate, setColumnViewers } from '@/lib/services/board';
+import { addColumn, columnViewers, moveColumn, removeColumn, renameColumn, setColumnMarksOrdered, setColumnResetsDate, setColumnViewers, setReorderColumnHidden } from '@/lib/services/board';
 
 export const dynamic = 'force-dynamic';
 
@@ -18,6 +18,7 @@ export async function POST(req: NextRequest) {
     if (b.action === 'setViewers') return json(await setColumnViewers(ctx.actor, b));
     if (b.action === 'resetsDate') return json(await setColumnResetsDate(ctx.actor, b));
     if (b.action === 'marksOrdered') return json(await setColumnMarksOrdered(ctx.actor, b));
+    if (b.action === 'reorderHidden') return json(await setReorderColumnHidden(ctx.actor, b));
     throw notFound();
   } catch (e) { return errorResponse(e); }
 }

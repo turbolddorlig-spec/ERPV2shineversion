@@ -143,7 +143,7 @@ function BoardView({ boardId }: { boardId: number }) {
     if (!d) return;
     dragging.current = true; snapshot.current = d.columns;
     const id = String(e.active.id);
-    if (id.startsWith('r')) { const row = e.active.data.current?.row as ReorderRow | undefined; if (row) setActive({ type: 'reorder', row }); return; }
+    if (id.startsWith('r') || id.startsWith('u')) { const row = e.active.data.current?.row as ReorderRow | undefined; if (row) setActive({ type: 'reorder', row }); return; }
     if (id.startsWith('c')) { const col = d.columns.find((c) => c.id === num(id)); if (col) setActive({ type: 'column', col }); }
     else { const card = d.columns.flatMap((c) => c.cards).find((k) => k.id === num(id)); if (card) setActive({ type: 'card', card }); }
   };
@@ -171,7 +171,7 @@ function BoardView({ boardId }: { boardId: number }) {
     const a = String(e.active.id); const o = e.over ? String(e.over.id) : null;
     if (!d || !o) { if (snapshot.current && d) setD({ ...d, columns: snapshot.current }); return; }
     // «🔴 Татах» баганаас бараа чирж баганад тавихад — ERP нэр, зурагтай карт
-    if (a.startsWith('r')) {
+    if (a.startsWith('r') || a.startsWith('u')) {
       const row = e.active.data.current?.row as ReorderRow | undefined;
       const col = o.startsWith('c') ? d.columns.find((c) => c.id === num(o)) : colOfCard(d.columns, num(o));
       if (row && col) void addProduct(row, col);
@@ -218,6 +218,9 @@ function BoardView({ boardId }: { boardId: number }) {
     <>
       <div className="flex flex-wrap items-center gap-2 text-[12.5px] text-muted max-sm:-my-1.5 max-sm:justify-end">
         <span className="min-w-0 flex-1 max-sm:hidden">{edit ? '🖱 Картыг чирж зөөнө · 📋 Зураг хуулаад самбар дээр Ctrl+V → шинэ карт' : '👁 Зөвхөн харах'}{d.rights.receipt ? ' · 📥 Картыг нээгээд «Агуулахын орлого»' : ''}</span>
+        {d.company && d.rights.price && d.reorderHidden && colEdit ? (
+          <Button size="sm" variant="ghost" data-reorder-show onClick={() => void call(() => api('/api/board/columns', { method: 'POST', json: { action: 'reorderHidden', boardId: d.id, on: false } }))}>🔴 Татах харуулах</Button>
+        ) : null}
         <Button size="sm" variant="ghost" data-board-archive onClick={() => setArchive(true)}>🗄 Архив</Button>
       </div>
       {err ? <Notice>{err}</Notice> : null}
@@ -225,8 +228,10 @@ function BoardView({ boardId }: { boardId: number }) {
       <DndContext sensors={sensors} collisionDetection={collision} onDragStart={onStart} onDragOver={onOver} onDragEnd={onEnd}
         onDragCancel={() => { dragging.current = false; setActive(null); if (snapshot.current) setD({ ...d, columns: snapshot.current }); }}>
         <div className="-mx-[max(16px,env(safe-area-inset-left))] overflow-x-auto scroll-px-[max(16px,env(safe-area-inset-left))] px-[max(16px,env(safe-area-inset-left))] pb-3 max-sm:snap-x max-sm:snap-mandatory lg:-mx-7 lg:px-7" data-board>
-          <div className="flex items-start gap-2 sm:gap-3">
-            {d.company && d.rights.price ? <ReorderColumn onAdd={setAddTo} /> : null}
+          <div className="flex w-max items-start gap-2 sm:gap-3">
+            {d.company && d.rights.price && !d.reorderHidden ? (
+              <ReorderColumn onAdd={setAddTo} onHideColumn={colEdit ? () => { if (confirm('«🔴 Татах» баганыг бүх хүнээс нуух уу? Дээд талын «🔴 Татах харуулах»-аар буцаана.')) void call(() => api('/api/board/columns', { method: 'POST', json: { action: 'reorderHidden', boardId: d.id, on: true } })); } : undefined} />
+            ) : null}
             <SortableContext items={d.columns.map((c) => cid(c.id))} strategy={horizontalListSortingStrategy}>
               {d.columns.map((c) => (
                 <ColumnView key={c.id} col={c} edit={edit} colEdit={colEdit} price={d.rights.price} company={d.company} onViewers={() => setViewers(c)} onCopy={edit ? setCopy : undefined}
@@ -238,6 +243,8 @@ function BoardView({ boardId }: { boardId: number }) {
             </SortableContext>
             {colEdit ? <AddColumn boardId={d.id} call={call} /> : null}
             {!d.columns.length && !colEdit ? <p className="py-6 text-muted">Танд харагдах багана алга.</p> : null}
+            {/* #237 (эзэн): үргэлж хамгийн ард — бүүстгүй бүх бараа (зөөх, устгах, нуух боломжгүй) */}
+            {d.company && d.rights.price ? <UnboostedColumn onAdd={setAddTo} /> : null}
           </div>
         </div>
         <DragOverlay>
@@ -590,7 +597,7 @@ interface ReorderRow {
   order: { qty: number; expectedDay: string } | null; suggestQty?: number; nextOrderDay?: string | null; worstLabel: string | null;
 }
 
-function ReorderItemFace({ row, again }: { row: ReorderRow; again?: boolean }) {
+function ReorderItemFace({ row, again, padTop }: { row: ReorderRow; again?: boolean; padTop?: boolean }) {
   const lv = LEVEL[row.level];
   return (
     <article className="overflow-hidden rounded-[12px] border border-line bg-surface shadow-card hover:border-accent/60">
@@ -598,7 +605,7 @@ function ReorderItemFace({ row, again }: { row: ReorderRow; again?: boolean }) {
         {/* eslint-disable-next-line @next/next/no-img-element */}
         {row.thumb ? <img src={row.thumb} alt="" draggable={false} className="h-11 w-11 shrink-0 rounded-lg bg-surface2 object-cover sm:h-12 sm:w-12" /> : <span className="h-11 w-11 shrink-0 rounded-lg bg-surface2 sm:h-12 sm:w-12" />}
         <div className="flex min-w-0 flex-1 flex-col gap-0.5">
-          <p className="text-[12px] font-semibold leading-snug [overflow-wrap:anywhere] max-sm:line-clamp-2 sm:text-[12.5px]">{row.name}</p>
+          <p className={clsx('text-[12px] font-semibold leading-snug [overflow-wrap:anywhere] max-sm:line-clamp-2 sm:text-[12.5px]', padTop && 'pr-6')}>{row.name}</p>
           <span className="text-[11px] text-muted [overflow-wrap:anywhere]">🏷 {row.code}{row.worstLabel ? ` · ${row.worstLabel}` : ''}</span>
         </div>
       </div>
@@ -611,12 +618,26 @@ function ReorderItemFace({ row, again }: { row: ReorderRow; again?: boolean }) {
   );
 }
 
-function ReorderItem({ row, again, onOpen, onAdd }: { row: ReorderRow; again: boolean; onOpen: () => void; onAdd: () => void }) {
-  const dr = useDraggable({ id: `r${row.id}`, data: { type: 'reorder', row } });
+const stop = { onPointerDown: (e: React.SyntheticEvent) => e.stopPropagation(), onTouchStart: (e: React.SyntheticEvent) => e.stopPropagation(), onKeyDown: (e: React.SyntheticEvent) => e.stopPropagation() };
+
+function ReorderItem({ row, again, onOpen, onAdd, onHide, onUnhide, prefix = 'r' }: {
+  row: ReorderRow; again: boolean; onOpen: () => void; onAdd: () => void; onHide?: () => void; onUnhide?: () => void; prefix?: 'r' | 'u';
+}) {
+  const dr = useDraggable({ id: `${prefix}${row.id}`, data: { type: 'reorder', row } });
   return (
     <div ref={dr.setNodeRef} {...dr.attributes} {...dr.listeners} data-reorder-item={row.id}
       onClick={() => { if (Date.now() - lastDrag > 250) onOpen(); }} className={clsx('relative cursor-pointer touch-manipulation', dr.isDragging && 'opacity-30')}>
-      <ReorderItemFace row={row} again={again} />
+      <ReorderItemFace row={row} again={again} padTop={!!onHide} />
+      {onHide ? (
+        <button type="button" title="Татах баганаас нуух (бүх хүнд)" aria-label={`${row.name} — нуух`} data-reorder-hide {...stop}
+          onClick={(e) => { e.stopPropagation(); onHide(); }}
+          className="absolute right-1 top-1 grid h-6 w-6 place-items-center rounded-md bg-surface2 text-[12px] hover:bg-bad-soft">🙈</button>
+      ) : null}
+      {onUnhide ? (
+        <button type="button" aria-label={`${row.name} — буцаах`} data-reorder-unhide {...stop}
+          onClick={(e) => { e.stopPropagation(); onUnhide(); }}
+          className="absolute bottom-1.5 right-10 h-7 rounded-lg border border-line bg-surface px-2 text-[11.5px] font-bold shadow-card">↩ Буцаах</button>
+      ) : null}
       <button type="button" title="Баганад карт болгох" aria-label={`${row.name} — баганад нэмэх`} data-reorder-add
         onPointerDown={(e) => e.stopPropagation()} onTouchStart={(e) => e.stopPropagation()} onKeyDown={(e) => e.stopPropagation()}
         onClick={(e) => { e.stopPropagation(); onAdd(); }}
@@ -626,16 +647,16 @@ function ReorderItem({ row, again, onOpen, onAdd }: { row: ReorderRow; again: bo
 }
 
 /** Самбарын хамгийн зүүн талд: татах шаардлагатай бараа (Татах / Дахин тасрах / Захиалсан). Чирж эсвэл ＋-ээр баганад карт болгоно */
-function ReorderColumn({ onAdd }: { onAdd: (r: ReorderRow) => void }) {
-  const [tab, setTab] = useState<'need' | 'again' | 'ordered'>('need');
+function ReorderColumn({ onAdd, onHideColumn }: { onAdd: (r: ReorderRow) => void; onHideColumn?: () => void }) {
+  const [tab, setTab] = useState<'need' | 'again' | 'ordered' | 'hidden'>('need');
   const [q, setQ] = useState(''); const [qd, setQd] = useState('');
-  const [d, setD] = useState<{ total: number; page: number; pages: number; counts: { need: number; ordered: number; again?: number }; rows: ReorderRow[] } | null>(null);
+  const [d, setD] = useState<{ total: number; page: number; pages: number; counts: { need: number; ordered: number; again?: number; hidden?: number }; rows: ReorderRow[] } | null>(null);
   const [err, setErr] = useState<string | null>(null);
   const [open, setOpen] = useState<ReorderRow | null>(null);
   useEffect(() => { const t = setTimeout(() => setQd(q.trim()), 300); return () => clearTimeout(t); }, [q]);
   const load = useCallback(async (page = 1) => {
     try {
-      const r = await api<NonNullable<typeof d>>(`/api/reorder?${new URLSearchParams({ tab, page: String(page), ...(qd ? { q: qd } : {}) })}`);
+      const r = await api<NonNullable<typeof d>>(`/api/reorder?${new URLSearchParams({ tab, page: String(page), board: '1', ...(qd ? { q: qd } : {}) })}`);
       setD((prev) => (page > 1 && prev ? { ...r, rows: [...prev.rows, ...r.rows.filter((x) => !prev.rows.some((y) => y.id === x.id))] } : r)); setErr(null);
     } catch (e) { setErr(msg(e)); }
   }, [tab, qd]);
@@ -644,12 +665,18 @@ function ReorderColumn({ onAdd }: { onAdd: (r: ReorderRow) => void }) {
     try { const r = await api('/api/reorder', { method: 'POST', json }); await load(1); return r; } catch (e) { setErr(msg(e)); return null; }
   };
   const tabs: [typeof tab, string][] = [['need', `Татах${d ? ` ${d.counts.need}` : ''}`], ['again', `Дахин тасрах${d?.counts.again !== undefined ? ` ${d.counts.again}` : ''}`], ['ordered', `Захиалсан${d ? ` ${d.counts.ordered}` : ''}`]];
+  // #237: «Нуусан» — нуусан бараа байвал (эсвэл сонгогдсон бол) л харагдана
+  if (tab === 'hidden' || (d?.counts.hidden ?? 0) > 0) tabs.push(['hidden', `🙈 Нуусан${d?.counts.hidden !== undefined ? ` ${d.counts.hidden}` : ''}`]);
+  const hide = async (r: ReorderRow, on: boolean) => {
+    try { await api('/api/reorder', { method: 'POST', json: { action: on ? 'hide' : 'unhide', id: r.id } }); await load(1); } catch (e) { setErr(msg(e)); }
+  };
   return (
     <section data-reorder-column className="flex max-h-[calc(100dvh-210px)] min-h-[120px] w-[calc((100vw-40px)/2)] shrink-0 snap-start flex-col rounded-[14px] border border-bad/40 bg-bad-soft/40 max-sm:max-h-[calc(100dvh-175px)] sm:w-[272px]">
       <header className="flex flex-col gap-1.5 px-2 pb-1.5 pt-2 sm:px-3 sm:pt-2.5">
         <div className="flex items-start gap-1">
           <h3 className="min-w-0 flex-1 py-1 text-[12.5px] font-bold sm:text-[13.5px]">🔴 Татах</h3>
           <span className="shrink-0 py-1 text-[12px] font-semibold text-muted tabular-nums">{d?.total ?? ''}</span>
+          {onHideColumn ? <button type="button" onClick={onHideColumn} data-reorder-hide-column title="Баганыг бүх хүнээс нуух" className="shrink-0 rounded-md px-1.5 py-1 text-[11.5px] font-bold text-muted hover:bg-surface2 hover:text-ink">✕ Нуух</button> : null}
         </div>
         <div className="flex flex-wrap gap-1">
           {tabs.map(([k, l]) => (
@@ -663,11 +690,51 @@ function ReorderColumn({ onAdd }: { onAdd: (r: ReorderRow) => void }) {
       <div className="flex min-h-[8px] flex-1 flex-col gap-1.5 overflow-y-auto px-1.5 pb-2 sm:gap-2 sm:px-2"
         onScroll={(e) => { const el = e.currentTarget; if (d && d.page < d.pages && el.scrollTop + el.clientHeight > el.scrollHeight - 300) void load(d.page + 1); }}>
         {err ? <p className="text-[12px] text-bad-ink">{err}</p> : null}
-        {d?.rows.map((r) => <ReorderItem key={r.id} row={r} again={tab === 'again'} onOpen={() => setOpen(r)} onAdd={() => onAdd(r)} />)}
+        {d?.rows.map((r) => <ReorderItem key={r.id} row={r} again={tab === 'again'} onOpen={() => setOpen(r)} onAdd={() => onAdd(r)}
+          onHide={tab !== 'hidden' ? () => void hide(r, true) : undefined} onUnhide={tab === 'hidden' ? () => void hide(r, false) : undefined} />)}
         {d && d.page < d.pages ? <button type="button" onClick={() => void load(d.page + 1)} className="py-2 text-[12.5px] font-semibold text-muted">… дахиад</button> : null}
-        {d && !d.rows.length ? <p className="py-4 text-center text-[12px] text-muted">{tab === 'need' ? 'Татах бараа алга ✓' : tab === 'again' ? 'Дахин тасрах бараа алга ✓' : 'Хоосон'}</p> : null}
+        {d && !d.rows.length ? <p className="py-4 text-center text-[12px] text-muted">{tab === 'need' ? 'Татах бараа алга ✓' : tab === 'again' ? 'Дахин тасрах бараа алга ✓' : tab === 'hidden' ? 'Нуусан бараа алга' : 'Хоосон'}</p> : null}
       </div>
       {open ? <ReorderDialog row={{ id: open.id, name: open.name, code: open.code }} sub="бараа татах" detailUrl={`/api/reorder?view=detail&id=${open.id}`} onClose={() => { setOpen(null); void load(1); }} post={post} /> : null}
+    </section>
+  );
+}
+
+/** #237 (эзэн): самбарын хамгийн ард — одоо бүүстгүй (Барааны гарцад бүүст 0) идэвхтэй бүх бараа, үлдэгдэл ихээс бага. Чирж эсвэл ＋-ээр карт болгоно */
+function UnboostedColumn({ onAdd }: { onAdd: (r: ReorderRow) => void }) {
+  const [q, setQ] = useState(''); const [qd, setQd] = useState('');
+  const [d, setD] = useState<{ total: number; page: number; pages: number; rows: ReorderRow[] } | null>(null);
+  const [err, setErr] = useState<string | null>(null);
+  const [open, setOpen] = useState<ReorderRow | null>(null);
+  useEffect(() => { const t = setTimeout(() => setQd(q.trim()), 300); return () => clearTimeout(t); }, [q]);
+  const load = useCallback(async (page = 1) => {
+    try {
+      const r = await api<NonNullable<typeof d>>(`/api/reorder?${new URLSearchParams({ view: 'unboosted', page: String(page), ...(qd ? { q: qd } : {}) })}`);
+      setD((prev) => (page > 1 && prev ? { ...r, rows: [...prev.rows, ...r.rows.filter((x) => !prev.rows.some((y) => y.id === x.id))] } : r)); setErr(null);
+    } catch (e) { setErr(msg(e)); }
+  }, [qd]);
+  useEffect(() => { void load(1); }, [load]);
+  const post = async (json: Record<string, unknown>) => {
+    try { return await api('/api/reorder', { method: 'POST', json }); } catch (e) { setErr(msg(e)); return null; }
+  };
+  return (
+    <section data-unboosted-column className="flex max-h-[calc(100dvh-210px)] min-h-[120px] w-[calc((100vw-40px)/2)] shrink-0 snap-start flex-col rounded-[14px] border border-line bg-surface2 max-sm:max-h-[calc(100dvh-175px)] sm:w-[272px]">
+      <header className="flex flex-col gap-1.5 px-2 pb-1.5 pt-2 sm:px-3 sm:pt-2.5">
+        <div className="flex items-start gap-1">
+          <h3 className="min-w-0 flex-1 py-1 text-[12.5px] font-bold sm:text-[13.5px]" title="Барааны гарцад одоо бүүст 0 бараа — үлдэгдэл ихээс бага">💤 Бүүстгүй бараа</h3>
+          <span className="shrink-0 py-1 text-[12px] font-semibold text-muted tabular-nums">{d?.total ?? ''}</span>
+        </div>
+        <input type="search" value={q} onChange={(e) => setQ(e.target.value)} placeholder="Код, нэр…" aria-label="Бүүстгүй бараа хайх"
+          className="h-8 min-w-0 rounded-lg border border-line bg-surface px-2 text-[12.5px]" />
+      </header>
+      <div className="flex min-h-[8px] flex-1 flex-col gap-1.5 overflow-y-auto px-1.5 pb-2 sm:gap-2 sm:px-2"
+        onScroll={(e) => { const el = e.currentTarget; if (d && d.page < d.pages && el.scrollTop + el.clientHeight > el.scrollHeight - 300) void load(d.page + 1); }}>
+        {err ? <p className="text-[12px] text-bad-ink">{err}</p> : null}
+        {d?.rows.map((r) => <ReorderItem key={r.id} prefix="u" row={r} again={false} onOpen={() => setOpen(r)} onAdd={() => onAdd(r)} />)}
+        {d && d.page < d.pages ? <button type="button" onClick={() => void load(d.page + 1)} className="py-2 text-[12.5px] font-semibold text-muted">… дахиад</button> : null}
+        {d && !d.rows.length ? <p className="py-4 text-center text-[12px] text-muted">Бүүстгүй бараа алга</p> : null}
+      </div>
+      {open ? <ReorderDialog row={{ id: open.id, name: open.name, code: open.code }} sub="бүүстгүй бараа" detailUrl={`/api/reorder?view=detail&id=${open.id}`} onClose={() => { setOpen(null); void load(1); }} post={post} /> : null}
     </section>
   );
 }

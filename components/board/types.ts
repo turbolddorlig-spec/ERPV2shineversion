@@ -27,7 +27,7 @@ export const md = (d: string) => d.slice(5).replace('-', '/');
 export interface Column { id: number; name: string; total: number; cards: CardSummary[]; resetsDate?: boolean; marksOrdered?: boolean; viewers?: { id: string; name: string }[] }
 /** «🌐 Бүх бараа»: сонгогдсон багана бүр тусдаа */
 export interface AllColumn { id: number; name: string; boardName: string; company: boolean; total: number; cards: CardSummary[] }
-export interface BoardData { id: number; rev: number; rights: Rights; company: boolean; columns: Column[] }
+export interface BoardData { id: number; rev: number; rights: Rights; company: boolean; reorderHidden?: boolean; columns: Column[] }
 export interface BoardInfo { id: number; name: string; kind: 'company' | 'shop'; edit: boolean }
 
 /** Клипбоардаас зургийн файлууд */

@@ -184,7 +184,7 @@ export async function getBoard(actor: UserActor, boardId: number) {
   const x = await need(actor, b, 'view');
   const [all, rev] = await Promise.all([
     db.boardColumn.findMany({ where: { boardId, archivedAt: null }, orderBy: [{ position: 'asc' }, { id: 'asc' }] }),
-    db.board.findUniqueOrThrow({ where: { id: boardId }, select: { rev: true } }),
+    db.board.findUniqueOrThrow({ where: { id: boardId }, select: { rev: true, reorderHidden: true } }),
   ]);
   const cols = all.filter((c) => colOk(x, c.id));
   // Супер админд: багана бүр хэнд харагдах (компанийн самбар)
@@ -198,7 +198,7 @@ export async function getBoard(actor: UserActor, boardId: number) {
   }));
   const stock = await stockFor(x, b, columns.flatMap((c) => c.rows));
   const columns2 = columns.map(({ rows, ...c }) => ({ ...c, cards: rows.map((k) => cardView(k, x.price, stock)) }));
-  return { id: b.id, rev: rev.rev, rights: pub(x), company: b.key === 'company', columns: columns2 };
+  return { id: b.id, rev: rev.rev, rights: pub(x), company: b.key === 'company', reorderHidden: rev.reorderHidden, columns: columns2 };
 }
 
 /** Баганын дараагийн картууд (доош гүйлгэхэд) */
@@ -330,6 +330,22 @@ export async function setColumnMarksOrdered(actor: UserActor, input: { columnId?
     await writeAudit(actor, 'board.column_marks_ordered', 'BoardColumn', String(col.id), { name: col.name, on }, tx, ['board']);
   });
   return { ok: true };
+}
+
+/** #237 (эзэн): компанийн самбарын «🔴 Татах» баганыг бүх хүнээс нуух / буцааж харуулах — зөвхөн Супер админ */
+export async function setReorderColumnHidden(actor: UserActor, input: { boardId?: unknown; on?: unknown }) {
+  const b = await boardOf(Number(input.boardId));
+  await need(actor, b, 'columns');
+  if (b.key !== 'company') throw badRequest('Зөвхөн компанийн самбарт');
+  const on = !!input.on;
+  await inTx(async (tx) => {
+    const cur = await tx.board.findUniqueOrThrow({ where: { id: b.id }, select: { reorderHidden: true } });
+    if (cur.reorderHidden === on) return;
+    await tx.board.update({ where: { id: b.id }, data: { reorderHidden: on } });
+    await bump(tx, b.id);
+    await writeAudit(actor, 'board.reorder_column', 'Board', String(b.id), { hidden: on }, tx, ['board']);
+  });
+  return { ok: true, hidden: on };
 }
 
 /** Хоосон баганыг устгана (картууд үлдсэн бол эхлээд зөөнө — карт хэзээ ч алга болохгүй) */
