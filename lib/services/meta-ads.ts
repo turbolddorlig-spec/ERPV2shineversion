@@ -48,6 +48,8 @@ export interface MetaStatus {
   lastRunAt?: string; lastOkAt?: string; error?: string | null; accounts?: AccStatus[]; okAccounts?: string[];
   /** #231: зарцуулалт сүүлд уншсан, алдаа, 30 хоногоор нөхөж уншсан account-ууд */
   spendAt?: string; spendError?: string | null; spendFull?: string[];
+  /** #235: 2 = чатын тоотой нөхөж уншсан (хуучин account-ыг нэг удаа 30 хоногоор дахин уншина) */
+  spendVer?: number;
 }
 
 const isSA = (a: UserActor) => a.roles.includes('SUPER_ADMIN');
@@ -214,11 +216,16 @@ export function accountDay(tz: string | undefined, now = new Date()): string {
 /** «7.53» (доллар, тэмдэгт мөр) → 753 цент */
 export const toCents = (v: unknown) => { const n = Number(v); return Number.isFinite(n) && n > 0 ? Math.round(n * 100) : 0; };
 
-interface RawInsight { campaign_id?: string; campaign_name?: string; spend?: string; date_start?: string }
+interface RawInsight { campaign_id?: string; campaign_name?: string; spend?: string; date_start?: string; actions?: { action_type?: string; value?: string }[] }
+/** #235: Ads Manager-ийн «Messaging conversations started» (зар дарснаас хойш 7 хоногт эхэлсэн чат) */
+export const CHAT_ACTION = 'onsite_conversion.messaging_conversation_started_7d';
+export const chatsOf = (r: RawInsight) => { const v = Number((r.actions ?? []).find((a) => a.action_type === CHAT_ACTION)?.value); return Number.isFinite(v) && v > 0 ? Math.round(v) : 0; };
+/** $5-д хэдэн чат (1 оронтой); зарцуулалтгүй бол null */
+export const per5 = (chats: number, spend: number) => (spend > 0 ? Math.round((chats * 5 / spend) * 10) / 10 : null);
 async function fetchInsights(acc: MetaAccount, token: string, since: string, until: string): Promise<RawInsight[]> {
   const out: RawInsight[] = [];
   let url: string | null = q(`${acc.id}/insights`, {
-    level: 'campaign', fields: 'campaign_id,campaign_name,spend', time_increment: '1',
+    level: 'campaign', fields: 'campaign_id,campaign_name,spend,actions', time_increment: '1',
     time_range: JSON.stringify({ since, until }), limit: '500',
   });
   for (let i = 0; url && i < 100; i++) {
@@ -312,9 +319,10 @@ export async function syncMetaAds(opts: { force?: boolean } = {}): Promise<{ ran
  * Алдаа гарвал бүүстийн уншилтыг зогсоохгүй (зөвхөн «зарцуулалт уншиж чадсангүй» гэж тэмдэглэнэ).
  */
 async function syncSpend(fetched: { acc: MetaAccount; tz: string }[], token: string, st: MetaStatus, idx: CodeIndex, now: Date, force: boolean)
-  : Promise<Pick<MetaStatus, 'spendAt' | 'spendError' | 'spendFull'>> {
-  const keep = { spendAt: st.spendAt, spendError: st.spendError ?? null, spendFull: st.spendFull ?? [] };
-  const full = new Set(keep.spendFull);
+  : Promise<Pick<MetaStatus, 'spendAt' | 'spendError' | 'spendFull' | 'spendVer'>> {
+  const keep = { spendAt: st.spendAt, spendError: st.spendError ?? null, spendFull: st.spendFull ?? [], spendVer: st.spendVer };
+  // #235: чатын тоогүй уншсан account-ыг нэг удаа 30 хоногоор дахин нөхнө
+  const full = new Set(st.spendVer === 2 ? keep.spendFull : []);
   const due = force || !st.spendAt || now.getTime() - Date.parse(st.spendAt) >= SPEND_MS - 10_000 || fetched.some((f) => !full.has(f.acc.id));
   if (!due || !fetched.length) return keep;
   const errors: string[] = [];
@@ -335,9 +343,9 @@ async function syncSpend(fetched: { acc: MetaAccount; tz: string }[], token: str
             ON CONFLICT (id) DO UPDATE SET name = EXCLUDED.name, "productId" = EXCLUDED."productId", "matchNote" = EXCLUDED."matchNote", "updatedAt" = EXCLUDED."updatedAt"
             WHERE NOT "MetaAdCampaign".active AND "MetaAdCampaign".name <> EXCLUDED.name`;
           await tx.$executeRaw`
-            INSERT INTO "MetaSpendDay" ("campaignId", day, "accountId", "spendCents", "updatedAt")
-            VALUES (${id}, ${dateOnly(day)}, ${acc.id}, ${toCents(r.spend)}, ${now})
-            ON CONFLICT ("campaignId", day) DO UPDATE SET "spendCents" = EXCLUDED."spendCents", "accountId" = EXCLUDED."accountId", "updatedAt" = EXCLUDED."updatedAt"`;
+            INSERT INTO "MetaSpendDay" ("campaignId", day, "accountId", "spendCents", chats, "updatedAt")
+            VALUES (${id}, ${dateOnly(day)}, ${acc.id}, ${toCents(r.spend)}, ${chatsOf(r)}, ${now})
+            ON CONFLICT ("campaignId", day) DO UPDATE SET "spendCents" = EXCLUDED."spendCents", chats = EXCLUDED.chats, "accountId" = EXCLUDED."accountId", "updatedAt" = EXCLUDED."updatedAt"`;
         }
       }, { timeout: 120_000, maxWait: 10_000 });
       full.add(acc.id);
@@ -349,7 +357,7 @@ async function syncSpend(fetched: { acc: MetaAccount; tz: string }[], token: str
     }
   }
   await fillCreated(fetched.map((f) => f.acc.id), token).catch((e) => console.error('[meta-ads created]', (e as Error).message));
-  return { spendAt: now.toISOString(), spendError: errors.length ? errors.join('; ') : null, spendFull: [...full] };
+  return { spendAt: now.toISOString(), spendError: errors.length ? errors.join('; ') : null, spendFull: [...full], spendVer: 2 };
 }
 
 /** Meta-гийн цаг («2026-12-17T10:03:11+0800») → Date */
@@ -575,12 +583,15 @@ async function spendBrief(actor: UserActor, lead: boolean) {
   const own = lead ? null : await ownProducts(actor);
   if (own && !own.length) return [];
   const f = own ? Prisma.sql`AND ${pidSql} = ANY(${own}::int[])` : Prisma.empty;
-  const rows = await db.$queryRaw<{ day: Date; spend: bigint | null; budget: bigint | null }[]>`
-    SELECT s.day, sum(s."spendCents") AS spend, sum(s."budgetCents") AS budget
+  const rows = await db.$queryRaw<{ day: Date; spend: bigint | null; budget: bigint | null; chats: bigint | null }[]>`
+    SELECT s.day, sum(s."spendCents") AS spend, sum(s."budgetCents") AS budget, sum(s.chats) AS chats
     FROM "MetaSpendDay" s JOIN "MetaAdCampaign" c ON c.id = s."campaignId"
     WHERE s.day >= ${dateOnly(from)} AND s.day <= ${dateOnly(today)} ${f} GROUP BY 1`;
   const m = new Map(rows.map((r) => [ymdOf(r.day), r]));
-  return [today, from].map((d) => ({ day: d, today: d === today, spend: Number(m.get(d)?.spend ?? 0) / 100, budget: m.get(d)?.budget === null || m.get(d) === undefined ? null : Number(m.get(d)!.budget) / 100 }));
+  return [today, from].map((d) => {
+    const spend = Number(m.get(d)?.spend ?? 0) / 100; const chats = Number(m.get(d)?.chats ?? 0);
+    return { day: d, today: d === today, spend, budget: m.get(d)?.budget === null || m.get(d) === undefined ? null : Number(m.get(d)!.budget) / 100, chats, per5: per5(chats, spend) };
+  });
 }
 
 const r2 = (cents: number) => Math.round(cents) / 100;
@@ -598,14 +609,14 @@ export async function metaSpend(actor: UserActor, p: { day?: string; page?: numb
   const st = await readStatus();
   const f = own ? Prisma.sql`AND ${pidSql} = ANY(${own.length ? own : [0]}::int[])` : Prisma.empty;
   const qq = String(p.q ?? '').trim().slice(0, 60);
-  const prods = await db.$queryRaw<{ pid: number | null; spend: bigint; budget: bigint | null; n: number }[]>`
-    SELECT ${pidSql} AS pid, sum(s."spendCents") AS spend, sum(s."budgetCents") AS budget, count(*)::int AS n
+  const prods = await db.$queryRaw<{ pid: number | null; spend: bigint; budget: bigint | null; n: number; chats: bigint }[]>`
+    SELECT ${pidSql} AS pid, sum(s."spendCents") AS spend, sum(s."budgetCents") AS budget, count(*)::int AS n, sum(s.chats) AS chats
     FROM "MetaSpendDay" s JOIN "MetaAdCampaign" c ON c.id = s."campaignId"
     WHERE s.day = ${dateOnly(day)} ${f} GROUP BY 1`;
   const known = prods.filter((x): x is typeof x & { pid: number } => x.pid !== null);
   const info = known.length ? await db.product.findMany({ where: { id: { in: known.map((x) => x.pid) } }, select: { id: true, code: true, name: true } }) : [];
   const im = new Map(info.map((x) => [x.id, x]));
-  let list = known.map((x) => ({ productId: x.pid, code: im.get(x.pid)?.code ?? '', name: im.get(x.pid)?.name ?? '', campaigns: x.n, spend: r2(Number(x.spend)), budget: x.budget === null ? null : r2(Number(x.budget)) }))
+  let list = known.map((x) => ({ productId: x.pid, code: im.get(x.pid)?.code ?? '', name: im.get(x.pid)?.name ?? '', campaigns: x.n, spend: r2(Number(x.spend)), budget: x.budget === null ? null : r2(Number(x.budget)), chats: Number(x.chats ?? 0) }))
     .filter((x) => x.spend > 0 || (x.budget ?? 0) > 0);
   if (qq) { const l = qq.toLowerCase(); list = list.filter((x) => x.code.toLowerCase().includes(l) || x.name.toLowerCase().includes(l)); }
   list.sort((a, b) => b.spend - a.spend || (b.budget ?? 0) - (a.budget ?? 0) || a.code.localeCompare(b.code));
@@ -614,21 +625,22 @@ export async function metaSpend(actor: UserActor, p: { day?: string; page?: numb
   const slice = list.slice((page - 1) * PAGE, page * PAGE);
   const aggs = slice.length ? await unitsByDay(day, day, slice.map((x) => x.productId)) : [];
   const om = new Map(aggs.map((a) => [a.productId, a.orders]));
-  const rows = slice.map((x) => ({ ...x, orders: om.get(x.productId) ?? 0, target: x.spend > 0 ? Math.max(1, Math.round(x.spend)) : 0 }));
-  let totals: null | { spend: number; budget: number | null; unknownSpend: number; accounts: { id: string; ad: number; name: string; spend: number; budget: number | null }[] } = null;
+  const rows = slice.map((x) => { const orders = om.get(x.productId) ?? 0; return { ...x, orders, target: x.spend > 0 ? Math.max(1, Math.round(x.spend)) : 0, per5: per5(x.chats, x.spend), conv: x.chats > 0 ? Math.round((orders / x.chats) * 100) : null }; });
+  let totals: null | { spend: number; budget: number | null; unknownSpend: number; chats: number; per5: number | null; accounts: { id: string; ad: number; name: string; spend: number; budget: number | null; chats: number; per5: number | null }[] } = null;
   if (lead) {
-    const acc = await db.$queryRaw<{ accountId: string; spend: bigint; budget: bigint | null; unknown: bigint }[]>`
-      SELECT s."accountId", sum(s."spendCents") AS spend, sum(s."budgetCents") AS budget, coalesce(sum(s."spendCents") FILTER (WHERE ${pidSql} IS NULL), 0) AS unknown
+    const acc = await db.$queryRaw<{ accountId: string; spend: bigint; budget: bigint | null; unknown: bigint; chats: bigint }[]>`
+      SELECT s."accountId", sum(s."spendCents") AS spend, sum(s."budgetCents") AS budget, sum(s.chats) AS chats, coalesce(sum(s."spendCents") FILTER (WHERE ${pidSql} IS NULL), 0) AS unknown
       FROM "MetaSpendDay" s JOIN "MetaAdCampaign" c ON c.id = s."campaignId" WHERE s.day = ${dateOnly(day)} GROUP BY 1`;
     const names = new Map((st.accounts ?? []).map((a) => [a.id, a]));
     const cfg = await readCfg();
     const ads = new Map(cfg.accounts.map((a) => [a.id, a.ad]));
     const budgets = acc.filter((a) => a.budget !== null);
+    const tSpend = r2(acc.reduce((x, a) => x + Number(a.spend), 0)); const tChats = acc.reduce((x, a) => x + Number(a.chats ?? 0), 0);
     totals = {
-      spend: r2(acc.reduce((x, a) => x + Number(a.spend), 0)),
+      spend: tSpend, chats: tChats, per5: per5(tChats, tSpend),
       budget: budgets.length ? r2(budgets.reduce((x, a) => x + Number(a.budget), 0)) : null,
       unknownSpend: r2(acc.reduce((x, a) => x + Number(a.unknown), 0)),
-      accounts: acc.map((a) => ({ id: a.accountId, ad: ads.get(a.accountId) ?? names.get(a.accountId)?.ad ?? 0, name: names.get(a.accountId)?.name || a.accountId, spend: r2(Number(a.spend)), budget: a.budget === null ? null : r2(Number(a.budget)) }))
+      accounts: acc.map((a) => ({ id: a.accountId, ad: ads.get(a.accountId) ?? names.get(a.accountId)?.ad ?? 0, name: names.get(a.accountId)?.name || a.accountId, spend: r2(Number(a.spend)), budget: a.budget === null ? null : r2(Number(a.budget)), chats: Number(a.chats ?? 0), per5: per5(Number(a.chats ?? 0), r2(Number(a.spend))) }))
         .sort((a, b) => a.ad - b.ad),
     };
   }
@@ -646,16 +658,16 @@ export async function productSpend(actor: UserActor, productIdIn: unknown) {
   if (own && !own.includes(pid)) return { allowed: false as const, days: [] };
   const today = ubDay(); const from = addDays(today, -13);
   const [rows, aggs] = await Promise.all([
-    db.$queryRaw<{ day: Date; spend: bigint; budget: bigint | null }[]>`
-      SELECT s.day, sum(s."spendCents") AS spend, sum(s."budgetCents") AS budget
+    db.$queryRaw<{ day: Date; spend: bigint; budget: bigint | null; chats: bigint }[]>`
+      SELECT s.day, sum(s."spendCents") AS spend, sum(s."budgetCents") AS budget, sum(s.chats) AS chats
       FROM "MetaSpendDay" s JOIN "MetaAdCampaign" c ON c.id = s."campaignId"
       WHERE s.day >= ${dateOnly(from)} AND ${pidSql} = ${pid} GROUP BY 1`,
     unitsByDay(from, today, [pid]),
   ]);
   const m = new Map(rows.map((r) => [ymdOf(r.day), r])); const om = new Map(aggs.map((a) => [a.day, a.orders]));
   const days = Array.from({ length: 14 }, (_, i) => addDays(today, -i)).map((d) => {
-    const r = m.get(d); const spend = r ? r2(Number(r.spend)) : 0;
-    return { day: d, today: d === today, spend, budget: r?.budget === null || !r ? null : r2(Number(r.budget)), orders: om.get(d) ?? 0, target: spend > 0 ? Math.max(1, Math.round(spend)) : 0 };
+    const r = m.get(d); const spend = r ? r2(Number(r.spend)) : 0; const chats = r ? Number(r.chats ?? 0) : 0; const orders = om.get(d) ?? 0;
+    return { day: d, today: d === today, spend, budget: r?.budget === null || !r ? null : r2(Number(r.budget)), orders, target: spend > 0 ? Math.max(1, Math.round(spend)) : 0, chats, per5: per5(chats, spend), conv: chats > 0 ? Math.round((orders / chats) * 100) : null };
   }).filter((x) => x.spend > 0 || x.budget !== null || x.orders > 0);
   return { allowed: true as const, days };
 }
@@ -671,6 +683,7 @@ export async function metaCampaigns(actor: UserActor, p: { tab?: string; q?: str
     const pid = Number(p.productId);
     if (!Number.isInteger(pid) || pid <= 0) throw badRequest('Бараа буруу');
     where.OR = [{ manualProductId: pid }, { manualProductId: null, productId: pid }];
+    where.active = true; // #235 (эзэн): унтарсан кампанит харуулахгүй (зарцуулалт нь тооцоонд хэвээр)
   } else if (p.tab === 'skipped') {
     where.active = false; where.status = { in: ['NO_ADSET', 'SCHEDULED', 'ENDED', 'NO_ADS'] };
   } else {
@@ -803,19 +816,19 @@ async function evalData(from: string, to: string) {
   const created = await db.$queryRaw<{ id: string; name: string; accountId: string; adNumber: number; active: boolean; pid: number | null; ct: Date }[]>`
     SELECT id, name, "accountId", "adNumber", active, COALESCE("manualProductId", "productId") AS pid, COALESCE("createdTime", "createdAt") AS ct
     FROM "MetaAdCampaign" WHERE COALESCE("createdTime", "createdAt") >= ${t0} AND COALESCE("createdTime", "createdAt") < ${t1}`;
-  const spend = await db.$queryRaw<{ id: string; name: string; accountId: string; adNumber: number; active: boolean; pid: number | null; ct: Date; day: Date; cents: number }[]>`
-    SELECT c.id, c.name, c."accountId", c."adNumber", c.active, COALESCE(c."manualProductId", c."productId") AS pid, COALESCE(c."createdTime", c."createdAt") AS ct, s.day, s."spendCents" AS cents
+  const spend = await db.$queryRaw<{ id: string; name: string; accountId: string; adNumber: number; active: boolean; pid: number | null; ct: Date; day: Date; cents: number; chats: number }[]>`
+    SELECT c.id, c.name, c."accountId", c."adNumber", c.active, COALESCE(c."manualProductId", c."productId") AS pid, COALESCE(c."createdTime", c."createdAt") AS ct, s.day, s."spendCents" AS cents, s.chats
     FROM "MetaSpendDay" s JOIN "MetaAdCampaign" c ON c.id = s."campaignId"
-    WHERE s.day >= ${dateOnly(from)} AND s.day <= ${dateOnly(addDays(to, 1))} AND s."spendCents" > 0`;
+    WHERE s.day >= ${dateOnly(from)} AND s.day <= ${dateOnly(addDays(to, 1))} AND (s."spendCents" > 0 OR s.chats > 0)`;
   const camps = new Map<string, CampInfo>();
   const add = (r: { id: string; name: string; accountId: string; adNumber: number; active: boolean; pid: number | null; ct: Date }) => {
     if (!camps.has(r.id)) camps.set(r.id, { id: r.id, name: r.name, accountId: r.accountId, adNumber: r.adNumber, active: r.active, pid: r.pid, created: ubYmd(r.ct), key: groupKey(r.name, tm) });
   };
   created.forEach(add); spend.forEach(add);
   // campaignId|day → цент (хугацаа + дараагийн өдөр — «маргааш нь тогтсон»)
-  const sp = new Map<string, number>(); const prodDay = new Map<string, number>();
+  const sp = new Map<string, number>(); const prodDay = new Map<string, number>(); const ch = new Map<string, number>();
   for (const r of spend) {
-    const d = ymdOf(r.day); sp.set(`${r.id}|${d}`, r.cents);
+    const d = ymdOf(r.day); if (r.cents > 0) sp.set(`${r.id}|${d}`, r.cents); if (r.chats > 0) ch.set(`${r.id}|${d}`, r.chats);
     if (r.pid && d <= to) prodDay.set(`${r.pid}|${d}`, (prodDay.get(`${r.pid}|${d}`) ?? 0) + r.cents);
   }
   const pids = [...new Set([...prodDay.keys()].map((k) => Number(k.split('|')[0])))];
@@ -828,7 +841,7 @@ async function evalData(from: string, to: string) {
   };
   const createdIds = new Set(created.map((c) => c.id));
   const dup = await dupProducts((await readStatus()).okAccounts ?? []);
-  return { tags, tm, camps, sp, ordersOf, createdIds, dup };
+  return { tags, tm, camps, sp, ch, ordersOf, createdIds, dup };
 }
 const r1 = (n: number) => Math.round(n * 10) / 10;
 
@@ -842,13 +855,13 @@ export async function marketerEval(actor: UserActor, p: { from?: string; to?: st
   const lead = isLead(actor);
   const users = await marketersList();
   const un = new Map(users.map((u) => [u.id, u.name]));
-  const { camps, sp, ordersOf, createdIds, dup } = await evalData(from, to);
+  const { camps, sp, ch, ordersOf, createdIds, dup } = await evalData(from, to);
   const days: string[] = []; for (let d = to; d >= from; d = addDays(d, -1)) days.push(d);
-  type Agg = { created: number; survived: number; pending: number; active: number; off: number; dup: number; spendCents: number; orders: number; boosts: number; goalMet: number;
-    daily: Map<string, { created: number; survived: number; spendCents: number; orders: number }> };
+  type Agg = { created: number; survived: number; pending: number; active: number; off: number; dup: number; spendCents: number; orders: number; chats: number; boosts: number; goalMet: number;
+    daily: Map<string, { created: number; survived: number; spendCents: number; orders: number; chats: number }> };
   const by = new Map<string, Agg>();
-  const g = (k: string) => { let a = by.get(k); if (!a) { a = { created: 0, survived: 0, pending: 0, active: 0, off: 0, dup: 0, spendCents: 0, orders: 0, boosts: 0, goalMet: 0, daily: new Map() }; by.set(k, a); } return a; };
-  const dd = (a: Agg, d: string) => { let x = a.daily.get(d); if (!x) { x = { created: 0, survived: 0, spendCents: 0, orders: 0 }; a.daily.set(d, x); } return x; };
+  const g = (k: string) => { let a = by.get(k); if (!a) { a = { created: 0, survived: 0, pending: 0, active: 0, off: 0, dup: 0, spendCents: 0, orders: 0, chats: 0, boosts: 0, goalMet: 0, daily: new Map() }; by.set(k, a); } return a; };
+  const dd = (a: Agg, d: string) => { let x = a.daily.get(d); if (!x) { x = { created: 0, survived: 0, spendCents: 0, orders: 0, chats: 0 }; a.daily.set(d, x); } return x; };
   for (const c of camps.values()) {
     const a = g(c.key);
     if (createdIds.has(c.id)) {
@@ -859,6 +872,7 @@ export async function marketerEval(actor: UserActor, p: { from?: string; to?: st
     }
     let cents = 0, orders = 0;
     for (const d of days) {
+      const cc = ch.get(`${c.id}|${d}`) ?? 0; if (cc) { a.chats += cc; dd(a, d).chats += cc; }
       const ce = sp.get(`${c.id}|${d}`) ?? 0; if (!ce) continue;
       const o = ordersOf(c, d); cents += ce; orders += o;
       const x = dd(a, d); x.spendCents += ce; x.orders += o;
@@ -872,12 +886,13 @@ export async function marketerEval(actor: UserActor, p: { from?: string; to?: st
       unmapped: tag !== null, created: a.created, survived: a.survived, pending: a.pending, active: a.active, off: a.off, dup: a.dup,
       survivedPct: a.created - a.pending > 0 ? Math.round((a.survived / (a.created - a.pending)) * 100) : null,
       spend: a.spendCents / 100, orders: r1(a.orders), perOrder: a.orders > 0 ? Math.round(a.spendCents / a.orders) / 100 : null, boosts: a.boosts, goalMet: a.goalMet,
-      daily: days.map((d) => { const x = a.daily.get(d); return { day: d, created: x?.created ?? 0, survived: x?.survived ?? 0, spend: (x?.spendCents ?? 0) / 100, orders: r1(x?.orders ?? 0) }; })
-        .filter((x) => x.created || x.spend || x.orders),
+      chats: a.chats, per5: per5(a.chats, a.spendCents / 100),
+      daily: days.map((d) => { const x = a.daily.get(d); return { day: d, created: x?.created ?? 0, survived: x?.survived ?? 0, spend: (x?.spendCents ?? 0) / 100, orders: r1(x?.orders ?? 0), chats: x?.chats ?? 0, per5: per5(x?.chats ?? 0, (x?.spendCents ?? 0) / 100) }; })
+        .filter((x) => x.created || x.spend || x.orders || x.chats),
     };
   }).sort((x, y) => Number(x.unmapped) - Number(y.unmapped) || y.created - x.created || y.spend - x.spend);
   // Өөрийн мөргүй энгийн маркетинг — хоосон мөр (товчлол оноогоогүй)
-  if (!lead && !rows.length) rows.push({ key: actor.id, userId: actor.id, name: actor.name, unmapped: false, created: 0, survived: 0, pending: 0, active: 0, off: 0, dup: 0, survivedPct: null, spend: 0, orders: 0, perOrder: null, boosts: 0, goalMet: 0, daily: [] });
+  if (!lead && !rows.length) rows.push({ key: actor.id, userId: actor.id, name: actor.name, unmapped: false, created: 0, survived: 0, pending: 0, active: 0, off: 0, dup: 0, survivedPct: null, spend: 0, orders: 0, perOrder: null, boosts: 0, goalMet: 0, chats: 0, per5: null, daily: [] });
   return { from, to, today, lead, rows };
 }
 
@@ -887,16 +902,16 @@ export async function marketerCampaigns(actor: UserActor, p: { key?: string; fro
   const key = String(p.key ?? '');
   if (!isLead(actor) && key !== actor.id) throw forbidden();
   const { from, to, today } = evalRange(p.from, p.to);
-  const { camps, sp, ordersOf, createdIds, dup } = await evalData(from, to);
+  const { camps, sp, ch, ordersOf, createdIds, dup } = await evalData(from, to);
   const days: string[] = []; for (let d = to; d >= from; d = addDays(d, -1)) days.push(d);
   const st = await readStatus(); const names = new Map((st.accounts ?? []).map((a) => [a.id, a.name ?? '']));
   const list = [...camps.values()].filter((c) => c.key === key).map((c) => {
-    let cents = 0, orders = 0;
-    for (const d of days) { const ce = sp.get(`${c.id}|${d}`) ?? 0; if (ce) { cents += ce; orders += ordersOf(c, d); } }
+    let cents = 0, orders = 0, chats = 0;
+    for (const d of days) { chats += ch.get(`${c.id}|${d}`) ?? 0; const ce = sp.get(`${c.id}|${d}`) ?? 0; if (ce) { cents += ce; orders += ordersOf(c, d); } }
     const isNew = createdIds.has(c.id);
     return { id: c.id, name: c.name, ad: c.adNumber, account: names.get(c.accountId) || `AD${c.adNumber}`, created: c.created, isNew, active: c.active,
       survived: !isNew ? null : c.created >= today ? null : (sp.get(`${c.id}|${addDays(c.created, 1)}`) ?? 0) > 0,
-      spend: cents / 100, orders: r1(orders), target: cents > 0 ? Math.max(1, Math.round(cents / 100)) : 0, productId: c.pid,
+      spend: cents / 100, orders: r1(orders), target: cents > 0 ? Math.max(1, Math.round(cents / 100)) : 0, productId: c.pid, chats, per5: per5(chats, cents / 100),
       alsoIn: c.active && c.pid ? (dup.get(c.pid) ?? []).filter((a) => a !== c.adNumber) : [] };
   }).sort((a, b) => b.created.localeCompare(a.created) || b.spend - a.spend);
   const total = list.length; const pages = Math.max(1, Math.ceil(total / PAGE));

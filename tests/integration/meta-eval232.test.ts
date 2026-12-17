@@ -176,7 +176,7 @@ describe('#232 ажилтны үнэлгээ, давхар AD', () => {
     const bn = await M.metaBanner(dav) as { dup: Record<string, number[]> };
     expect(bn.dup).toEqual({ [String(pid.GSHOPY0124)]: [1, 2] });
     const pc = await M.metaCampaigns(dav, { tab: 'product', productId: pid.GSHOPY0124 });
-    expect(Object.fromEntries(pc.rows.map((r) => [r.id, r.alsoIn]))).toEqual({ a1: [2], b1: [1], z1: [] });
+    expect(Object.fromEntries(pc.rows.map((r) => [r.id, r.alsoIn]))).toEqual({ a1: [2], b1: [1] });
     // AD2-ийнхийг унтраахад давхар арилна
     camps.act_222222 = [];
     await M.syncMetaAds({ force: true });

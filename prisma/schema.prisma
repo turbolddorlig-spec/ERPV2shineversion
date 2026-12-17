@@ -1858,6 +1858,8 @@ model MetaSpendDay {
   spendCents  Int      @default(0)
   /// Тэр өдрийн хамгийн их өдрийн төсөв (центээр); нөхөж уншсан өнгөрсөн өдөрт null
   budgetCents Int?
+  /// #235: зараас эхэлсэн чат (Ads Manager «Messaging conversations started»)
+  chats       Int      @default(0)
   updatedAt   DateTime @default(now())
 
   @@id([campaignId, day])

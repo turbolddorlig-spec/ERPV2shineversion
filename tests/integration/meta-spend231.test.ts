@@ -147,8 +147,8 @@ describe('#231 зарцуулалт унших, харах', () => {
     expect((await M.metaSpend(sa, { day: addDays(today, -45) })).day).toBe(y);
 
     // Дээд мөр
-    expect((await M.metaBanner(sa) as { spend: unknown }).spend).toEqual([{ day: today, today: true, spend: 2.1, budget: 25 }, { day: y, today: false, spend: 24.9, budget: null }]);
-    expect((await M.metaBanner(mk) as { spend: unknown }).spend).toEqual([{ day: today, today: true, spend: 2.1, budget: 15 }, { day: y, today: false, spend: 8.9, budget: null }]);
+    expect((await M.metaBanner(sa) as { spend: unknown }).spend).toEqual([{ day: today, today: true, spend: 2.1, budget: 25, chats: 0, per5: 0 }, { day: y, today: false, spend: 24.9, budget: null, chats: 0, per5: 0 }]);
+    expect((await M.metaBanner(mk) as { spend: unknown }).spend).toEqual([{ day: today, today: true, spend: 2.1, budget: 15, chats: 0, per5: 0 }, { day: y, today: false, spend: 8.9, budget: null, chats: 0, per5: 0 }]);
 
     // Нэг барааны 14 хоног — хариуцагч харна, бусдынхыг үгүй
     const ps = await M.productSpend(mk, pid.GSHOPY0260);
