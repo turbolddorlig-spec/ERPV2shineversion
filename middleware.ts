@@ -5,7 +5,9 @@ import { NextResponse, type NextRequest } from 'next/server';
  * Жинхэнэ шалгалт (токен хүчинтэй эсэх, эрх) СЕРВЕР талд хүсэлт бүрт хийгдэнэ.
  */
 // #181 /api/bank/sms — утаснаас (MacroDroid) нууц түлхүүрээр (сервис дотор шалгана)
-const PUBLIC = ['/login', '/api/auth/login', '/api/health', '/api/bank/sms'];
+// #233 утсанд суулгадаг апп: manifest, service worker, дүрс — браузер cookie-гүй татдаг (нууц мэдээлэлгүй)
+const PUBLIC = ['/login', '/api/auth/login', '/api/health', '/api/bank/sms', '/manifest.webmanifest', '/sw.js'];
+const SESSION_DAYS = 30;
 
 export function middleware(req: NextRequest) {
   const { pathname } = req.nextUrl;
@@ -13,8 +15,18 @@ export function middleware(req: NextRequest) {
   // Барааны зураг (UUID нэртэй, нууц биш) — production-д Caddy шууд өгнө
   if (pathname.startsWith('/media/')) return NextResponse.next();
   // #177 Лого (нэвтрэх хуудас, tab-ын дүрс) — нийтэд
-  if (pathname.startsWith('/brand/')) return NextResponse.next();
-  if (req.cookies.get('zs')) return NextResponse.next();
+  if (pathname.startsWith('/brand/') || pathname.startsWith('/app-icon/')) return NextResponse.next();
+  if (req.cookies.get('zs')) {
+    // #233 (эзэн): утсан дээр нэвтрэлт хадгалагдана — идэвхтэй хэрэглэгчийн cookie-г өдөрт нэг удаа 30 хоног сунгана
+    // (сервер тал сесс өөрөө 30 хоногоор сунгагддаг; хүчинтэй эсэхийг сервер хүсэлт бүрт шалгасаар). 30 хоног ороогүй бол дахин нэвтэрнэ.
+    const res = NextResponse.next();
+    if (!req.cookies.get('zr')) {
+      const secure = process.env.COOKIE_SECURE !== 'false';
+      res.cookies.set({ name: 'zs', value: req.cookies.get('zs')!.value, httpOnly: true, secure, sameSite: 'lax', path: '/', maxAge: SESSION_DAYS * 86_400 });
+      res.cookies.set({ name: 'zr', value: '1', httpOnly: true, secure, sameSite: 'lax', path: '/', maxAge: 86_400 });
+    }
+    return res;
+  }
   if (pathname.startsWith('/api/')) {
     return NextResponse.json({ error: 'Нэвтрэх шаардлагатай', code: 'unauthorized' }, { status: 401 });
   }

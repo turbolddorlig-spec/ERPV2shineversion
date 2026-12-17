@@ -1,4 +1,5 @@
 'use client';
+import { InstallApp } from '@/components/pwa/InstallApp';
 import clsx from 'clsx';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Button } from '@/components/ui/Button';
@@ -69,6 +70,7 @@ export function DriverClient() {
       <div data-page-band className="page-band rounded-[16px] px-4 py-3.5 shadow-card md:px-5 md:py-4 flex items-center justify-between gap-2">
         <h1 className="text-[22px] font-extrabold tracking-tight">Миний хүргэлт</h1>
       </div>
+      <InstallApp />
       <div className="grid grid-cols-3 gap-1 rounded-[14px] bg-surface2 p-1 sm:grid-cols-6" role="tablist">
         {([['orders', 'Захиалга'], ['handover', 'Падаан'], ['pickup', 'Авах'], ['goods', 'Миний бараа'], ['income', 'Орлого'], ['company', 'Төлбөр тооцоо']] as const).map(([k, l]) => (
           <button key={k} role="tab" aria-selected={main === k} onClick={() => setMain(k)}

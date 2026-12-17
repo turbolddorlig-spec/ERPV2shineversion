@@ -91,3 +91,33 @@ export async function readLogoFile(file: string): Promise<Buffer | null> {
   if (!(Object.values(LOGO_SIZES) as string[]).includes(file)) return null;
   try { return await readFile(path.join(DIR(), file)); } catch { return null; }
 }
+
+// ───────────── #233: Утсанд суулгадаг апп (PWA) — дүрс ─────────────
+/** Апп-ын дүрс: Тохиргооны лого (байвал), эс бөгөөс үндсэн «z•» дүрс. maskable — Android-ийн дугуй/дөрвөлжин тасалгаанд багтахаар захтай */
+export const APP_ICONS = { 'icon-192.png': 192, 'icon-512.png': 512, 'maskable-512.png': 512, 'apple-180.png': 180 } as const;
+const iconCache = new Map<string, Buffer>();
+export async function appIcon(file: string): Promise<Buffer | null> {
+  if (!(file in APP_ICONS)) return null;
+  const b = await getBrand();
+  const key = `${b.logoVersion ?? 0}|${file}`;
+  const hit = iconCache.get(key); if (hit) return hit;
+  const px = APP_ICONS[file as keyof typeof APP_ICONS];
+  let src: Buffer | null = b.logoVersion ? await readLogoFile(LOGO_SIZES[512]) : null;
+  const custom = !!src;
+  // Үндсэн дүрс (public/icon.svg-тэй ижил) — standalone build-д файлын замаас хамаарахгүй
+  if (!src) src = Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><rect width="64" height="64" fill="#E8590C"/><text x="31" y="45" font-family="Arial, sans-serif" font-weight="800" font-size="38" text-anchor="middle" fill="#fff">z</text><circle cx="47" cy="42" r="4" fill="#16181D"/></svg>');
+  const base = sharp(src, { density: 384 });
+  let out: Buffer;
+  // Үндсэн дүрс өөрөө дүүрэн өнгөтэй, «z•» нь голдоо — захгүй. Тохиргооны лого — тасрахгүйн тулд цагаан захтай
+  if (file.startsWith('maskable') && custom) {
+    const inner = Math.round(px * 0.8);
+    const logo = await base.resize(inner, inner, { fit: 'cover' }).png().toBuffer();
+    out = await sharp({ create: { width: px, height: px, channels: 4, background: '#ffffff' } }).composite([{ input: logo, gravity: 'centre' }]).png().toBuffer();
+  } else {
+    // iPhone-ий дүрс тунгалаг байж болохгүй — цагаан дэвсгэр
+    out = await base.resize(px, px, { fit: 'cover' }).flatten({ background: '#ffffff' }).png().toBuffer();
+  }
+  if (iconCache.size > 40) iconCache.clear();
+  iconCache.set(key, out);
+  return out;
+}

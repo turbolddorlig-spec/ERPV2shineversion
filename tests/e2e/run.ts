@@ -795,6 +795,29 @@ async function main() {
     check('самбар: хоосон баганыг устгав (карт архивт)', rm.status === 200, rm.text.slice(0, 80));
   }
 
+  // ───── #233 Утсанд суулгадаг апп (PWA) — manifest, дүрс, sw нийтэд; нэвтрэлт утсан дээр сунгагдана ─────
+  {
+    const mf = await req('/manifest.webmanifest');
+    let mj: { display?: string; start_url?: string; icons?: { src: string; sizes: string }[]; name?: string } = {};
+    try { mj = JSON.parse(mf.text); } catch { /* */ }
+    check('Апп: manifest cookie-гүй нээгдэнэ, бүтэн дэлгэц, 192/512 дүрс', mf.status === 200 && mj.display === 'standalone' && mj.start_url === '/' && !!mj.icons?.some((i) => i.sizes === '192x192') && !!mj.icons?.some((i) => i.sizes === '512x512'), `${mf.status} ${mf.text.slice(0, 80)}`);
+    const ic = await fetch(BASE + '/app-icon/icon-512.png');
+    const icBuf = Buffer.from(await ic.arrayBuffer());
+    check('Апп: дүрс PNG (нийтэд)', ic.status === 200 && ic.headers.get('content-type') === 'image/png' && icBuf.readUInt32BE(16) === 512, String(ic.status));
+    const bad = await req('/app-icon/../../etc/passwd');
+    const bad2 = await req('/app-icon/x.png');
+    check('Апп: буруу дүрсний нэр 404', bad2.status === 404 && bad.status !== 200, `${bad.status} ${bad2.status}`);
+    const sw = await req('/sw.js');
+    check('Апп: service worker нийтэд, юуг ч хадгалахгүй', sw.status === 200 && sw.text.includes("mode !== 'navigate'") && !sw.text.includes('caches.open'), String(sw.status));
+    const drv = await loginAs('80000029');
+    const pg = await req('/driver', { cookie: drv.cookie });
+    check('Апп: нэвтэрсэн хэрэглэгчийн cookie 30 хоног сунгагдана (өдөрт 1 удаа)', /zs=[^;]+;[^\n]*?Max-Age=2592000/i.test(pg.setCookie) && /zr=1/.test(pg.setCookie) && /HttpOnly/i.test(pg.setCookie), pg.setCookie.slice(0, 120));
+    const pg2 = await req('/driver', { cookie: `${drv.cookie}; zr=1` });
+    check('Апп: өдөрт нэг л удаа', !/zs=/.test(pg2.setCookie), pg2.setCookie.slice(0, 80));
+    const anon = await req('/driver');
+    check('Апп: нэвтрээгүй бол сунгахгүй, нэвтрэх рүү', anon.status === 307 && !/zs=/.test(anon.setCookie), String(anon.status));
+  }
+
   // ───── #230 Meta Ads (зөвхөн уншина) — эрх, түлхүүр гарахгүй ─────
   {
     const saM = await loginAs('80000001');
