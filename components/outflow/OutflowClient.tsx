@@ -35,6 +35,7 @@ interface MetaBanner {
   spend?: { day: string; today: boolean; spend: number; budget: number | null }[]; spendError?: string | null; spendAt?: string | null;
   dup?: Record<string, number[]>;
 }
+const pill = 'shrink-0 whitespace-nowrap rounded-full border px-3 py-1 text-[12.5px] font-bold';
 const usd = (n: number | null | undefined) => (n === null || n === undefined ? '—' : `$${n.toLocaleString('en-US', { maximumFractionDigits: n >= 100 ? 0 : 2 })}`);
 const pct = (spend: number, budget: number | null) => (budget && budget > 0 ? ` (${Math.round((spend / budget) * 100)}%)` : '');
 /** Зорилтын төлөв (захиалга ÷ зарцуулсан $) */
@@ -123,6 +124,9 @@ export function OutflowClient() {
   const [metaDlg, setMetaDlg] = useState<null | MetaInit>(null);
   const [spendDlg, setSpendDlg] = useState<string | null>(null);
   const [mevalDlg, setMevalDlg] = useState(false);
+  const [metaMore, setMetaMore] = useState(false);
+  useEffect(() => { try { setMetaMore(localStorage.getItem('outflow-meta-more') === '1'); } catch { /* */ } }, []);
+  const toggleMetaMore = () => { const v = !metaMore; setMetaMore(v); try { localStorage.setItem('outflow-meta-more', v ? '1' : '0'); } catch { /* */ } };
   const load = useCallback(async () => {
     try {
       api<MetaBanner>('/api/meta-ads?view=banner').then(setMeta).catch(() => null);
@@ -146,73 +150,80 @@ export function OutflowClient() {
   return (
     <MetaCtx.Provider value={metaCtx}>
     <div className="full-bleed flex flex-col gap-4">
-      <div data-page-band className="page-band rounded-[16px] px-4 py-3.5 shadow-card md:px-5 md:py-4 flex flex-wrap items-start justify-between gap-3">
-        <div className="min-w-0">
-          <h1 className="text-[24px] font-extrabold tracking-tight">Барааны гарц</h1>
-          <p className="band-sub text-[13.5px]">7 хоног · захиалгын өдрөөр (төлбөр хүлээж буй, тэр өдөртөө цуцлагдсан орохгүй) · өдрийн дундаж = 7 хоног ÷ 7</p>
-          {d ? <div className="mt-2 flex flex-wrap gap-2 text-[13px]"><span className="rounded-full bg-accent-soft px-3 py-1 font-bold text-accent">Өнөөдөр {d.totals.today}</span><span className="rounded-full bg-surface2 px-3 py-1 font-semibold">Өчигдөр {d.totals.yesterday}</span></div> : null}
+      {/* #234 нягт толгой: нэг мөр гарчиг + нэг мөр Meta (дэлгэрэнгүй нь «Дэлгэрэнгүй ▾»-д) */}
+      <div data-outflow-head className="flex min-w-0 flex-col gap-2 rounded-[14px] border border-line border-l-[5px] border-l-[var(--m-outflow)] bg-surface px-3 py-2.5 shadow-card md:px-4">
+        <div className="flex min-w-0 flex-wrap items-center gap-2">
+          <h1 className="mr-1 text-[19px] font-extrabold tracking-tight md:text-[21px]">Барааны гарц</h1>
+          {d ? <><span className="rounded-full bg-accent-soft px-2.5 py-0.5 text-[13px] font-bold text-accent-ink">Өнөөдөр {d.totals.today}</span><span className="rounded-full bg-surface2 px-2.5 py-0.5 text-[13px] font-bold">Өчигдөр {d.totals.yesterday}</span></> : null}
+          <span className="cursor-help text-[13px] text-subtle" title="7 хоног · захиалгын өдрөөр (төлбөр хүлээж буй, тэр өдөртөө цуцлагдсан орохгүй) · өдрийн дундаж = 7 хоног ÷ 7" aria-label="Тайлбар">ⓘ</span>
+          <div className="relative ml-auto">
+            <Button size="sm" onClick={() => setMenu(!menu)} aria-expanded={menu} aria-label="Бусад цэс">⋯</Button>
+            {menu ? (
+              <>
+                <div className="fixed inset-0 z-10" onClick={() => setMenu(false)} />
+                <div className="absolute right-0 z-20 mt-1 flex w-[220px] flex-col rounded-[12px] border border-line bg-surface p-1 shadow-card">
+                  {([['my', 'Өөрийн ажил'], ['work', 'Ажлын цонх'], ['eval', 'Үнэлгээ'], ...(d?.isLead ? [['pages', 'Пэйж хувиарлах'], ['stats', 'Статистик'], ['config', 'Тохиргоо']] : [])] as ['my' | 'work' | 'eval' | 'pages' | 'stats' | 'config', string][]).map(([k, l]) => (
+                    <button key={k} type="button" onClick={() => { setMenu(false); setDlg({ k }); }} className="rounded-[9px] px-3 py-2 text-left text-[13.5px] font-semibold hover:bg-surface2">{l}</button>
+                  ))}
+                  {meta?.enabled ? <button type="button" data-meval-open onClick={() => { setMenu(false); setMevalDlg(true); }} className="rounded-[9px] px-3 py-2 text-left text-[13.5px] font-semibold hover:bg-surface2">👥 Ажилтны үнэлгээ (Meta)</button> : null}
+                </div>
+              </>
+            ) : null}
+          </div>
         </div>
-        <div className="band-actions relative">
-          <Button size="sm" onClick={() => setMenu(!menu)} aria-expanded={menu} aria-label="Бусад цэс">⋯</Button>
-          {menu ? (
-            <>
-              <div className="fixed inset-0 z-10" onClick={() => setMenu(false)} />
-              <div className="absolute right-0 z-20 mt-1 flex w-[220px] flex-col rounded-[12px] border border-line bg-surface p-1 shadow-card">
-                {([['my', 'Өөрийн ажил'], ['work', 'Ажлын цонх'], ['eval', 'Үнэлгээ'], ...(d?.isLead ? [['pages', 'Пэйж хувиарлах'], ['stats', 'Статистик'], ['config', 'Тохиргоо']] : [])] as ['my' | 'work' | 'eval' | 'pages' | 'stats' | 'config', string][]).map(([k, l]) => (
-                  <button key={k} type="button" onClick={() => { setMenu(false); setDlg({ k }); }} className="rounded-[9px] px-3 py-2 text-left text-[13.5px] font-semibold hover:bg-surface2">{l}</button>
-                ))}
-                {meta?.enabled ? <button type="button" data-meval-open onClick={() => { setMenu(false); setMevalDlg(true); }} className="rounded-[9px] px-3 py-2 text-left text-[13.5px] font-semibold hover:bg-surface2">👥 Ажилтны үнэлгээ (Meta)</button> : null}
+        {meta?.enabled ? (
+          <div data-meta-banner className="flex min-w-0 flex-col gap-2 border-t border-line pt-2 text-[13px]">
+            {!managed ? <div className="rounded-lg bg-bad-soft px-2.5 py-1.5 font-semibold text-bad-ink [overflow-wrap:anywhere]">⚠ Meta холболт тасарсан (сүүлд {meta.lastOkAt ? ubDateTime(meta.lastOkAt) : '—'}){meta.error ? ` — ${meta.error}` : ''} · бүүстийг гараар засах түр нээгдсэн</div> : null}
+            <div className="flex min-w-0 flex-wrap items-center gap-x-3.5 gap-y-1.5 text-muted">
+              {meta.totals ? <span className="[overflow-wrap:anywhere]">📣 Meta: <b className="text-ink">{meta.totals.boosts}</b> бүүст · <b className="text-ink">{meta.totals.products}</b> бараа{meta.totals.dollars !== null ? <> · <b className="text-ink">${meta.totals.dollars.toLocaleString('en-US')}</b>/өдөр</> : null}</span> : <span>📣 Meta</span>}
+              {meta.spend?.length && meta.totals?.dollars === null ? <span>💵 Миний бараа:</span> : null}
+              {(meta.spend ?? []).map((x) => (
+                <button key={x.day} type="button" data-meta-spend-day={x.today ? 'today' : 'yesterday'} onClick={() => setSpendDlg(x.day)} title={x.budget !== null ? `төсөв ${usd(x.budget)}` : undefined} className="min-w-0 text-left hover:underline [overflow-wrap:anywhere]">
+                  {meta.totals?.dollars === null ? '' : '💵 '}{x.today ? 'Өнөөдөр' : 'Өчигдөр'} <b className="text-ink">{usd(x.spend)}</b>{pct(x.spend, x.budget)}
+                </button>
+              ))}
+              {meta.unknown ? <button type="button" onClick={() => setMetaDlg({ tab: 'unknown' })} className="rounded-full bg-warn-soft px-2.5 py-0.5 font-bold text-warn-ink">❓ танигдаагүй {meta.unknown}</button> : null}
+              {managed ? <span className="text-[12px] text-ok-ink" title="Meta-гаас 5 минут тутам шинэчлэгдэнэ">✓ {meta.lastOkAt ? ubDateTime(meta.lastOkAt).slice(-5) : '—'}</span> : null}
+              <button type="button" data-meta-more onClick={toggleMetaMore} aria-expanded={metaMore} className="ml-auto font-bold text-info">{metaMore ? 'Хураах ▴' : 'Дэлгэрэнгүй ▾'}</button>
+            </div>
+            {metaMore ? (
+              <div data-meta-totals className="flex min-w-0 flex-col gap-2">
+                {meta.totals ? <div className="text-[12.5px] text-muted [overflow-wrap:anywhere]">Нийт <b className="text-ink">{meta.totals.active}</b> Active кампанит · <b className="text-ink">{meta.totals.boosts}</b> бүүст · <b className="text-ink">{meta.totals.products}</b> бүүсттэй бараа</div> : null}
+                {(meta.accounts ?? []).some((a) => a.active > 0 || !a.ok) ? (
+                  <div className="flex min-w-0 flex-wrap gap-1.5">
+                    {(meta.accounts ?? []).filter((a) => a.active > 0 || !a.ok).map((a) => (
+                      <button key={a.id} type="button" data-meta-acc-chip={a.ad} title={a.id} onClick={() => setMetaDlg({ tab: 'active', account: { id: a.id, name: a.name } })}
+                        className={clsx('min-w-0 max-w-full rounded-full border px-2.5 py-0.5 text-left text-[12.5px] [overflow-wrap:anywhere]', a.ok ? 'border-line bg-surface text-ink' : 'border-bad/40 bg-bad-soft text-bad-ink')}>
+                        {a.name} · <b>{a.ok ? a.active : '⚠'}</b>{a.unknown ? <span className="text-warn"> (❓{a.unknown})</span> : null}
+                      </button>
+                    ))}
+                  </div>
+                ) : null}
+                <div className="flex min-w-0 flex-wrap items-center gap-1.5 text-[12.5px]">
+                  <button type="button" data-meta-unknown onClick={() => setMetaDlg({ tab: 'unknown' })} className={clsx('rounded-full border px-2.5 py-0.5 font-semibold', meta.unknown ? 'border-warn/40 bg-warn-soft text-warn' : 'border-line bg-surface')}>❓ Танигдаагүй кампанит ({meta.unknown ?? 0})</button>
+                  <button type="button" data-meta-all onClick={() => setMetaDlg({ tab: 'active' })} className="rounded-full border border-line bg-surface px-2.5 py-0.5 font-semibold">Бүх Active кампанит</button>
+                  {meta.spend?.length ? <button type="button" data-meta-spend-open onClick={() => setSpendDlg('')} className="rounded-full border border-line bg-surface px-2.5 py-0.5 font-semibold">📅 Өдрөөр харах</button> : null}
+                  <span className="text-[12px] text-subtle [overflow-wrap:anywhere]">5 минут тутам шинэчлэгдэнэ (сүүлд {meta.lastOkAt ? ubDateTime(meta.lastOkAt) : '—'}) · Ads Manager дээр асааж, унтрааж, доллараа солино</span>
+                </div>
+                {meta.spendError ? <span className="text-[12px] text-warn [overflow-wrap:anywhere]">⚠ Зарцуулалт: {meta.spendError}</span> : null}
               </div>
-            </>
-          ) : null}
-        </div>
+            ) : meta.spendError ? <span className="text-[12px] text-warn [overflow-wrap:anywhere]">⚠ Зарцуулалт: {meta.spendError}</span> : null}
+          </div>
+        ) : null}
       </div>
       {err ? <Notice>{err}</Notice> : null}
       {ok ? <Notice tone="ok">{ok}</Notice> : null}
-      {meta?.enabled ? (
-        <div data-meta-banner className={clsx('flex min-w-0 flex-wrap items-center gap-2 rounded-xl px-3 py-2 text-[13px]', managed ? 'bg-info/10' : 'bg-bad-soft text-bad-ink')}>
-          <span className="min-w-0 [overflow-wrap:anywhere]">{managed ? <>📣 Бүүст Meta-гаас автоматаар (5 минут тутам) · сүүлд {meta.lastOkAt ? ubDateTime(meta.lastOkAt) : '—'} — Ads Manager дээр асааж, унтрааж, доллараа солино</> : <>⚠ Meta холболт тасарсан (сүүлд {meta.lastOkAt ? ubDateTime(meta.lastOkAt) : '—'}){meta.error ? ` — ${meta.error}` : ''} · бүүстийг гараар засах түр нээгдсэн</>}</span>
-          <span className="ml-auto flex flex-wrap gap-2">
-            <button type="button" data-meta-unknown onClick={() => setMetaDlg({ tab: 'unknown' })} className={clsx('rounded-full border px-3 py-1 font-bold', meta.unknown ? 'border-warn/40 bg-warn-soft text-warn' : 'border-line bg-surface')}>❓ Танигдаагүй кампанит ({meta.unknown ?? 0})</button>
-            <button type="button" data-meta-all onClick={() => setMetaDlg({ tab: 'active' })} className="rounded-full border border-line bg-surface px-3 py-1 font-semibold">Бүх Active кампанит</button>
-          </span>
-          {meta.totals ? (
-            <div data-meta-totals className="flex w-full min-w-0 flex-col gap-1.5 border-t border-line/60 pt-2">
-              <div className="[overflow-wrap:anywhere] font-semibold text-ink">Нийт <b>{meta.totals.active}</b> Active кампанит · <b>{meta.totals.products}</b> бүүсттэй бараа · <b>{meta.totals.boosts}</b> бүүст{meta.totals.dollars !== null ? <> · төсөв <b>${meta.totals.dollars.toLocaleString('en-US')}</b>/өдөр</> : null}{meta.unknown ? <> · ❓ танигдаагүй {meta.unknown}</> : null}</div>
-              <div className="flex min-w-0 flex-wrap gap-1.5">
-                {(meta.accounts ?? []).filter((a) => a.active > 0 || !a.ok).map((a) => (
-                  <button key={a.id} type="button" data-meta-acc-chip={a.ad} title={a.id} onClick={() => setMetaDlg({ tab: 'active', account: { id: a.id, name: a.name } })}
-                    className={clsx('min-w-0 max-w-full rounded-full border px-2.5 py-0.5 text-left text-[12.5px] [overflow-wrap:anywhere]', a.ok ? 'border-line bg-surface text-ink' : 'border-bad/40 bg-bad-soft text-bad-ink')}>
-                    {a.name} · <b>{a.ok ? a.active : '⚠'}</b>{a.unknown ? <span className="text-warn"> (❓{a.unknown})</span> : null}
-                  </button>
-                ))}
-              </div>
-            </div>
-          ) : null}
-          {meta.spend?.length ? (
-            <div data-meta-spend className="flex w-full min-w-0 flex-wrap items-center gap-x-3 gap-y-1.5 border-t border-line/60 pt-2 text-ink">
-              <span className="font-semibold">💵 {meta.totals?.dollars === null ? 'Миний барааны зарцуулалт' : 'Бодит зарцуулалт'}:</span>
-              {meta.spend.map((x) => (
-                <button key={x.day} type="button" data-meta-spend-day={x.today ? 'today' : 'yesterday'} onClick={() => setSpendDlg(x.day)} className="min-w-0 rounded-full border border-line bg-surface px-2.5 py-0.5 text-left text-[12.5px] [overflow-wrap:anywhere]">
-                  {x.today ? 'Өнөөдөр (одоогоор)' : 'Өчигдөр'}: {x.budget !== null ? <>төсөв {usd(x.budget)} · </> : null}зарцуулсан <b>{usd(x.spend)}</b>{pct(x.spend, x.budget)}
-                </button>
-              ))}
-              <button type="button" data-meta-spend-open onClick={() => setSpendDlg('')} className="rounded-full border border-line bg-surface px-2.5 py-0.5 text-[12.5px] font-semibold">📅 Өдрөөр харах</button>
-              {meta.spendError ? <span className="w-full text-[12px] text-warn [overflow-wrap:anywhere]">⚠ Зарцуулалт: {meta.spendError}</span> : null}
-            </div>
-          ) : null}
-        </div>
-      ) : null}
       {d ? (
-        <div className="flex flex-wrap gap-2">
-          <button type="button" data-alert-tab="red" onClick={() => go('red')} className={clsx('rounded-full border px-3.5 py-1.5 text-[13.5px] font-bold', tab === 'red' ? 'border-bad bg-bad text-white' : 'border-bad/40 bg-bad-soft text-bad-ink', d.counts.red > 0 && tab !== 'red' && 'animate-pulse')}>🔴 Алдагдалтай ({d.counts.red})</button>
-          <button type="button" data-alert-tab="orange" onClick={() => go('orange')} className={clsx('rounded-full border px-3.5 py-1.5 text-[13.5px] font-bold', tab === 'orange' ? 'border-warn bg-warn text-white' : 'border-warn/40 bg-warn-soft text-warn')}>🟠 Ашиг бага ({d.counts.orange})</button>
-          <button type="button" onClick={() => go('watched')} className={clsx('rounded-full border px-3.5 py-1.5 text-[13.5px] font-bold', tab === 'watched' ? 'border-ink bg-ink text-surface' : 'border-line bg-surface')}>👁 Ажиглаж буй ({d.counts.watched})</button>
-          <button type="button" data-stockout-tab onClick={() => go('stockout')} className={clsx('rounded-full border px-3.5 py-1.5 text-[13.5px] font-bold', tab === 'stockout' ? 'border-bad bg-bad text-white' : d.counts.stockout ? 'border-bad/40 bg-bad-soft text-bad-ink' : 'border-line bg-surface')}>⛔ Үлдэгдэл дуусах ({d.counts.stockout ?? 0})</button>
-          <button type="button" data-pageshort-btn onClick={() => setDlg({ k: 'pageshort' })} className={clsx('rounded-full border px-3.5 py-1.5 text-[13.5px] font-bold', d.counts.pageShort ? 'border-bad/40 bg-bad-soft text-bad-ink' : 'border-line bg-surface')}>⚠ Гаралтаа хангаагүй пэйж ({d.counts.pageShort})</button>
-          {d.isSA ? <button type="button" onClick={() => { go('diamond'); setStatus('DIAMOND'); }} className={clsx('rounded-full border px-3.5 py-1.5 text-[13.5px] font-bold', tab === 'diamond' ? 'border-info bg-info text-white' : 'border-line bg-surface')}>💎 Зорилт 150%+</button> : null}
-          {d.isSA ? <button type="button" data-reorder-tab onClick={() => go('reorder')} className={clsx('rounded-full border px-3.5 py-1.5 text-[13.5px] font-bold', tab === 'reorder' ? 'border-warn bg-warn text-white' : 'border-warn/40 bg-warn-soft text-warn')}>🚚 Бараа татах ({d.counts.reorder ?? 0})</button> : null}
-          {d.isSA ? <button type="button" onClick={() => go('ordered')} className={clsx('rounded-full border px-3.5 py-1.5 text-[13.5px] font-bold', tab === 'ordered' ? 'border-ink bg-ink text-surface' : 'border-line bg-surface')}>📦 Захиалсан ({d.counts.ordered ?? 0})</button> : null}
+        <div data-alert-row className="flex gap-1.5 overflow-x-auto pb-0.5 sm:flex-wrap sm:overflow-visible">
+          {/* #234: 0-тэй анхааруулга нуугдана (сонгосон таб бол харагдана) */}
+          {d.counts.red > 0 || tab === 'red' ? <button type="button" data-alert-tab="red" onClick={() => go('red')} className={clsx(pill, tab === 'red' ? 'border-bad bg-bad text-white' : 'border-bad/40 bg-bad-soft text-bad-ink', d.counts.red > 0 && tab !== 'red' && 'animate-pulse')}>🔴 Алдагдалтай ({d.counts.red})</button> : null}
+          {d.counts.orange > 0 || tab === 'orange' ? <button type="button" data-alert-tab="orange" onClick={() => go('orange')} className={clsx(pill, tab === 'orange' ? 'border-warn bg-warn text-white' : 'border-warn/40 bg-warn-soft text-warn')}>🟠 Ашиг бага ({d.counts.orange})</button> : null}
+          {d.counts.watched > 0 || tab === 'watched' ? <button type="button" onClick={() => go('watched')} className={clsx(pill, tab === 'watched' ? 'border-ink bg-ink text-surface' : 'border-line bg-surface')}>👁 Ажиглаж буй ({d.counts.watched})</button> : null}
+          {(d.counts.stockout ?? 0) > 0 || tab === 'stockout' ? <button type="button" data-stockout-tab onClick={() => go('stockout')} className={clsx(pill, tab === 'stockout' ? 'border-bad bg-bad text-white' : d.counts.stockout ? 'border-bad/40 bg-bad-soft text-bad-ink' : 'border-line bg-surface')}>⛔ Үлдэгдэл дуусах ({d.counts.stockout ?? 0})</button> : null}
+          {d.counts.pageShort > 0 ? <button type="button" data-pageshort-btn onClick={() => setDlg({ k: 'pageshort' })} className={clsx(pill, 'border-bad/40 bg-bad-soft text-bad-ink')}>⚠ Гаралтаа хангаагүй пэйж ({d.counts.pageShort})</button> : null}
+          {d.isSA ? <button type="button" onClick={() => { go('diamond'); setStatus('DIAMOND'); }} className={clsx(pill, tab === 'diamond' ? 'border-info bg-info text-white' : 'border-line bg-surface')}>💎 Зорилт 150%+</button> : null}
+          {d.isSA && ((d.counts.reorder ?? 0) > 0 || tab === 'reorder') ? <button type="button" data-reorder-tab onClick={() => go('reorder')} className={clsx(pill, tab === 'reorder' ? 'border-warn bg-warn text-white' : 'border-warn/40 bg-warn-soft text-warn')}>🚚 Бараа татах ({d.counts.reorder ?? 0})</button> : null}
+          {d.isSA && ((d.counts.ordered ?? 0) > 0 || tab === 'ordered') ? <button type="button" onClick={() => go('ordered')} className={clsx(pill, tab === 'ordered' ? 'border-ink bg-ink text-surface' : 'border-line bg-surface')}>📦 Захиалсан ({d.counts.ordered ?? 0})</button> : null}
         </div>
       ) : null}
       <div className="flex flex-wrap items-center gap-2">
