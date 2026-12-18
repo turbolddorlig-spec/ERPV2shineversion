@@ -699,6 +699,7 @@ describe('#242 «🆕 Шинэ бүүст» шүүлтүүр', () => {
     // p2: 7 хоногийн өмнө асаасан → шинэ биш
     await OF.saveBoost(mk, { productId: p2, zones: 1 });
     await db.boostEvent.updateMany({ where: { productId: p2 }, data: { at: new Date(Date.now() - 7 * 86_400_000) } });
+    await db.productMarketing.update({ where: { productId: p2 }, data: { boostOnAt: new Date(Date.now() - 7 * 86_400_000) } });
     // p3: Meta — 2 хоногийн өмнө үүссэн Active кампанит; p4: өнөөдөр үүсээд унтарсан
     const two = new Date(Date.now() - 2 * 86_400_000);
     await db.productMarketing.upsert({ where: { productId: p3 }, create: { productId: p3, zones: 1 }, update: { zones: 1 } });
@@ -721,5 +722,27 @@ describe('#242 «🆕 Шинэ бүүст» шүүлтүүр', () => {
     await OF.setConfig(lead, { newBoostDays: 1 }); OF.bustTable();
     expect((await OF.outflowTable(mk, { tab: 'new' })).total).toBe(0);
     await expect(OF.setConfig(lead, { newBoostDays: 0 })).rejects.toThrow();
+  });
+  it('#244: хуучин бүүстэй бараанд нэмэлт кампанит → гарахгүй; гараар нэмсэн нь Meta-тай давхар тоологдохгүй; хуучин нь унтраад шинээр асаавал гарна', async () => {
+    const mkP = async (code: string) => (await P.createProduct(sa, { code, name: code, price: 1000 })).id;
+    const old = await mkP('NB4-OLD'); const dup = await mkP('NB4-DUP'); const re = await mkP('NB4-RE');
+    for (const id of [old, dup, re]) await db.productMarketing.upsert({ where: { productId: id }, create: { productId: id, zones: 1, boostOnAt: new Date() }, update: { zones: 1 } });
+    const ago = (d: number) => new Date(Date.now() - d * 86_400_000);
+    await db.metaAdCampaign.createMany({ data: [
+      // old: 20 хоногийн кампанит Active + өчигдөр нэмэлт → шинэ биш
+      { id: 'c244a', accountId: 'act_1', adNumber: 1, name: 'x', status: 'ACTIVE', active: true, productId: old, createdTime: ago(20) },
+      { id: 'c244b', accountId: 'act_1', adNumber: 1, name: 'x', status: 'ACTIVE', active: true, productId: old, createdTime: ago(1) },
+      // dup: Meta 3 кампанит өнөөдөр + гараар +3 → n = 3
+      ...[1, 2, 3].map((i) => ({ id: `c244d${i}`, accountId: 'act_1', adNumber: 1, name: 'x', status: 'ACTIVE', active: true, productId: dup, createdTime: ago(0) })),
+      // re: хуучин унтарсан, шинэ Active → шинэ
+      { id: 'c244r1', accountId: 'act_1', adNumber: 1, name: 'x', status: 'PAUSED', active: false, productId: re, createdTime: ago(30) },
+      { id: 'c244r2', accountId: 'act_1', adNumber: 1, name: 'x', status: 'ACTIVE', active: true, manualProductId: re, createdTime: ago(2) },
+    ] });
+    await OF.saveBoost(mk, { productId: dup, zones: 4 });
+    OF.bustTable();
+    const m = new Map((await OF.outflowTable(mk, { tab: 'new' })).rows.map((r) => [r.code, r.newBoost?.n]));
+    expect(m.has('NB4-OLD')).toBe(false);
+    expect(m.get('NB4-DUP')).toBe(3);
+    expect(m.get('NB4-RE')).toBe(1);
   });
 });

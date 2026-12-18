@@ -533,27 +533,28 @@ function patchRows(ids: number[], fn: (r: OutflowRow) => void) {
 }
 
 /**
- * #242 (эзэн): «🆕 Шинэ бүүст» — сүүлийн N хоногт (УБ өдөр, өнөөдөр орно) шинээр хийсэн бүүст.
- * Meta: тэр хугацаанд Meta дээр үүссэн, одоо Active кампанит (1 кампанит = 1 бүүст).
- * Гараар (Meta-гүй үед): бүүстийн тоо нэмэгдсэн өөрчлөлт (BoostEvent, Meta-гийнхаас бусад).
+ * #242 (эзэн): «🆕 Шинэ бүүст» — сүүлийн N хоногт (УБ өдөр, өнөөдөр орно) шинээр бүүстэй болсон бараа.
+ * #244 (эзэн: «бүүр дээр үеийн бүүст гарч ирээд байна»): бараа АНХ бүүстэй болсон нь тэр хугацаанд байх ёстой —
+ *  хуучин бүүстэй бараанд нэмэлт кампанит асаасан бол гарахгүй; гараар нэмсэн тоог Meta-гийнхтэй давхар тоолохгүй.
+ * Meta кампанитай бараа: одоо Active кампаниудын ХАМГИЙН ХУУЧИН нь хугацаанд үүссэн бол (n = кампанитын тоо, цаг = хамгийн сүүлийнх).
+ * Active кампанитгүй (гараар) бараа: бүүст асаасан цаг (boostOnAt) хугацаанд бол (n = бүүстийн тоо).
  */
 export async function newBoosts(days: number): Promise<Map<number, { at: Date; n: number }>> {
   const since = ubDayStart(addDays(ubDay(), -(days - 1)));
   const out = new Map<number, { at: Date; n: number }>();
-  const add = (pid: number, at: Date, n: number) => {
-    const x = out.get(pid);
-    if (!x) out.set(pid, { at, n }); else { x.n += n; if (at > x.at) x.at = at; }
-  };
-  const [camps, evs] = await Promise.all([
-    db.metaAdCampaign.findMany({ where: { active: true, createdTime: { gte: since }, OR: [{ productId: { not: null } }, { manualProductId: { not: null } }] }, select: { productId: true, manualProductId: true, createdTime: true } }),
-    db.$queryRaw<{ productId: number; at: Date; inc: number }[]>`
-      SELECT "productId", at, inc FROM (
-        SELECT "productId", at, "byId", zones - COALESCE(lag(zones) OVER (PARTITION BY "productId" ORDER BY at, id), 0) AS inc
-        FROM "BoostEvent" WHERE "productId" IN (SELECT DISTINCT "productId" FROM "BoostEvent" WHERE at >= ${since})) x
-      WHERE at >= ${since} AND inc > 0 AND "byId" IS NOT NULL`,
+  const [camps, manual] = await Promise.all([
+    db.$queryRaw<{ productId: number; first: Date; last: Date; n: number }[]>`
+      SELECT COALESCE("manualProductId", "productId") AS "productId", min(COALESCE("createdTime", "createdAt")) AS first,
+        max(COALESCE("createdTime", "createdAt")) AS last, count(*)::int AS n
+      FROM "MetaAdCampaign" WHERE active AND COALESCE("manualProductId", "productId") IS NOT NULL GROUP BY 1`,
+    db.productMarketing.findMany({ where: { zones: { gt: 0 }, boostOnAt: { gte: since } }, select: { productId: true, boostOnAt: true, zones: true } }),
   ]);
-  for (const c of camps) add((c.manualProductId ?? c.productId)!, c.createdTime!, 1);
-  for (const e of evs) add(e.productId, e.at, Number(e.inc));
+  const withMeta = new Set<number>();
+  for (const c of camps) {
+    withMeta.add(c.productId);
+    if (c.first >= since) out.set(c.productId, { at: c.last, n: Number(c.n) });
+  }
+  for (const m of manual) if (!withMeta.has(m.productId)) out.set(m.productId, { at: m.boostOnAt!, n: m.zones });
   return out;
 }
 
