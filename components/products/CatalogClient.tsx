@@ -9,7 +9,7 @@ import { CATEGORY_DOT } from '@/lib/format';
 interface Item { id: number; name: string; color: string; isActive: boolean; productCount: number }
 const COLORS = Object.keys(CATEGORY_DOT);
 
-export function CatalogClient({ kind, title }: { kind: 'categories' | 'seasons'; title: string }) {
+export function CatalogClient({ kind, title, canDelete = false }: { kind: 'categories' | 'seasons'; title: string; canDelete?: boolean }) {
   const [items, setItems] = useState<Item[]>([]);
   const [name, setName] = useState('');
   const [color, setColor] = useState('orange');
@@ -61,6 +61,11 @@ export function CatalogClient({ kind, title }: { kind: 'categories' | 'seasons';
                 <span className="flex-1 font-semibold">{it.name} <span className="text-[12.5px] font-normal text-subtle">· {it.productCount} бараа</span></span>
                 <Button size="sm" variant="ghost" onClick={() => setEditing({ id: it.id, name: it.name })}>Нэр солих</Button>
                 <Button size="sm" onClick={() => run(() => api(`/api/catalog/${kind}/${it.id}`, { method: 'PATCH', json: { isActive: !it.isActive } }))}>{it.isActive ? 'Нуух' : 'Сэргээх'}</Button>
+                {/* #241 (эзэн): зөвхөн Супер админ — бараанууд ангилалгүй болно */}
+                {canDelete && kind === 'categories' ? (
+                  <Button size="sm" variant="ghost" data-cat-delete={it.id}
+                    onClick={() => { if (confirm(`«${it.name}» ангиллыг устгах уу?${it.productCount ? `\n\nЭнэ ангилалд ${it.productCount} бараа байна — тэд ангилалгүй болно (бараа, үнэ, үлдэгдэл өөрчлөгдөхгүй).` : ''}`)) void run(() => api(`/api/catalog/${kind}/${it.id}`, { method: 'DELETE' })); }}><span className="text-bad-ink">🗑 Устгах</span></Button>
+                ) : null}
               </>
             )}
           </li>

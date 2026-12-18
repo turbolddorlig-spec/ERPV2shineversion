@@ -546,3 +546,60 @@ describe('#240 Бараа: бүүстээр шүүх (0 / 1 / 2 / 3+ / огт б
     void norec;
   });
 });
+
+describe('#241 Ангилал устгах, мөрөөс ангилах, барааны линк (Бараа ↔ Trello)', () => {
+  beforeEach(async () => { await resetDb(db as never); });
+  it('ангилал устгахад бараа ангилалгүй (version +1); зөвхөн СА; мөрөөс ангилах зөвхөн СА', async () => {
+    const sa = await actor(['SUPER_ADMIN']); const adm = await actor(['ADMIN']);
+    const cat = await C.createCatalogItem(sa, 'categories', { name: 'Цүнх' });
+    const p = await P.createProduct(sa, { code: 'CT-1', name: 'Цүнх 1', price: 1000, categoryId: cat.id });
+    const v0 = (await P.getProduct(sa, p.id)).version;
+    await err(C.deleteCategory(adm, cat.id), 403);
+    expect(await C.deleteCategory(sa, cat.id)).toEqual({ ok: true, products: 1 });
+    const after = await P.getProduct(sa, p.id);
+    expect([after.category, after.version]).toEqual([null, v0 + 1]);
+    expect(await db.category.count()).toBe(0);
+    expect(await db.auditLog.count({ where: { action: 'category.deleted' } })).toBe(1);
+    // хуучин цонхоор хадгалахад «өөр хүн засчихсан»
+    await err(P.updateProduct(sa, p.id, { name: 'x1' }, { reason: 'тест засвар', version: v0 }), 409, 'stale');
+    await err(C.deleteCategory(sa, 99999), 404);
+
+    const cat2 = await C.createCatalogItem(sa, 'categories', { name: 'Гутал' });
+    await err(P.quickCategory(adm, p.id, { categoryId: cat2.id }), 403);
+    expect((await P.quickCategory(sa, p.id, { categoryId: cat2.id })).category?.name).toBe('Гутал');
+    expect((await P.getProduct(sa, p.id)).category?.name).toBe('Гутал');
+    await P.quickCategory(sa, p.id, { categoryId: null });
+    expect((await P.getProduct(sa, p.id)).category).toBeNull();
+  });
+
+  it('линк: Бараа хуудсанд бичвэл Trello картад; Trello-д бичвэл бараанд; хоосон бол сүүлийн картынх; ERP бараагүй карт өөрийнхөөрөө', async () => {
+    const sa = await actor(['SUPER_ADMIN']);
+    const B = await import('@/lib/services/board');
+    const p = await P.createProduct(sa, { code: 'LK-1', name: 'Линктэй', price: 1000 });
+    const bid = (await B.boardsFor(sa)).boards.find((x) => x.kind === 'company')!.id;
+    const col = (await B.addColumn(sa, { boardId: bid, name: 'Татах' })).id;
+    // хуучин карт (линк зөвхөн картад) → бараа хуудсанд fallback
+    const old = await db.boardCard.create({ data: { boardId: bid, columnId: col, position: 1, createdByName: 'x', title: 'Хуучин карт', productId: p.id, links: ['https://old.1688.com/a'] } });
+    expect((await P.listProducts(sa, { q: 'LK-1' })).items[0]!.links).toEqual(['https://old.1688.com/a']);
+    expect((await P.getProduct(sa, p.id)).links).toEqual(['https://old.1688.com/a']);
+    // Бараа хуудсанд бичих → бараа, картад
+    const v = (await P.getProduct(sa, p.id)).version;
+    await P.updateProduct(sa, p.id, { links: ['https://detail.1688.com/x', 'https://item.taobao.com/y'] }, { reason: 'линк нэмэв', version: v });
+    expect((await P.listProducts(sa, { q: 'LK-1' })).items[0]!.links).toEqual(['https://detail.1688.com/x', 'https://item.taobao.com/y']);
+    expect((await B.cardDetail(sa, old.id)).card.links).toEqual(['https://detail.1688.com/x', 'https://item.taobao.com/y']);
+    expect((await B.getBoard(sa, bid)).columns[0]!.cards[0]!.links).toEqual(['https://detail.1688.com/x', 'https://item.taobao.com/y']);
+    await err(P.updateProduct(sa, p.id, { links: ['javascript:alert(1)'] }, { reason: 'муу линк', version: v + 1 }), 400);
+    // Trello-д бичих → бараанд (version +1, засварын түүх)
+    await B.updateCard(sa, old.id, { links: ['https://new.1688.com/z'] });
+    expect((await P.getProduct(sa, p.id)).links).toEqual(['https://new.1688.com/z']);
+    const au = await db.auditLog.findMany({ where: { action: 'product.updated', entityId: String(p.id) }, select: { details: true } });
+    expect(au.filter((x) => !!((x.details as { changes?: Record<string, unknown> }).changes?.links)).length).toBe(2);
+    // шинэ карт нэмэхэд барааны линк харагдана
+    const c2 = await B.addCard(sa, { columnId: col, productId: p.id });
+    expect((await B.cardDetail(sa, c2.id)).card.links).toEqual(['https://new.1688.com/z']);
+    // ERP бараагүй карт
+    const free = await B.addCard(sa, { columnId: col, title: 'Гар карт', links: ['https://x.com/1'] });
+    expect((await B.cardDetail(sa, free.id)).card.links).toEqual(['https://x.com/1']);
+    expect((await P.getProduct(sa, p.id)).links).toEqual(['https://new.1688.com/z']);
+  });
+});

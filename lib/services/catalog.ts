@@ -82,3 +82,21 @@ export async function updateCatalogItem(actor: UserActor, kind: string, id: numb
     throw e;
   }
 }
+
+/**
+ * #241 (эзэн): ангилал устгах — зөвхөн Супер админ. Тэр ангилалтай бараа ангилалгүй болно (бараа, үнэ, үлдэгдэл өөрчлөгдөхгүй).
+ * Барааны version нэмэгдэнэ — тэр үед нээлттэй засварын цонх хуучин ангиллыг буцааж хадгалахгүй («өөр хүн засчихсан»).
+ */
+export async function deleteCategory(actor: UserActor, id: number) {
+  if (!actor.roles.includes('SUPER_ADMIN')) throw forbidden('Ангиллыг зөвхөн Супер админ устгана');
+  return db.$transaction(async (tx) => {
+    await tx.$executeRaw`SELECT pg_advisory_xact_lock(241::int4, ${id}::int4)`;
+    const cat = await tx.category.findUnique({ where: { id } });
+    if (!cat) throw notFound('Ангилал олдсонгүй');
+    const products = await tx.product.findMany({ where: { categoryId: id }, select: { id: true } });
+    if (products.length) await tx.product.updateMany({ where: { categoryId: id }, data: { categoryId: null, version: { increment: 1 }, updatedById: actor.id } });
+    await tx.category.delete({ where: { id } });
+    await writeAudit(actor, 'category.deleted', 'Category', String(id), { name: cat.name, products: products.length, productIds: products.slice(0, 5000).map((x) => x.id) } as Prisma.InputJsonValue, tx);
+    return { ok: true, products: products.length };
+  }, { timeout: 30000 });
+}

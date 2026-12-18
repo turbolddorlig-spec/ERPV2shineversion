@@ -85,7 +85,7 @@ type FullProduct = Prisma.ProductGetPayload<{ include: typeof FULL_INCLUDE }>;
 export function serializeProduct(p: FullProduct, roles: UserActor['roles']) {
   const showCost = canSeeCost(roles);
   return {
-    id: p.id, code: p.code, name: p.name, description: p.description,
+    id: p.id, code: p.code, name: p.name, description: p.description, links: p.links,
     category: p.category, season: p.season,
     price: p.price, ...(showCost ? { costPrice: p.costPrice } : {}), deliveryIncluded: p.deliveryIncluded,
     status: p.status, statusLabel: STATUS_LABEL[p.status], statusNote: p.statusNote,
@@ -130,6 +130,10 @@ export interface ListParams {
  */
 export async function productLinks(productIds: number[]): Promise<Map<number, string[]>> {
   const out = new Map<number, string[]>();
+  if (!productIds.length) return out;
+  // #241: барааны өөрийн линк (Бараа хуудас / Trello-гоос бичсэн) эхэнд; хоосон бол сүүлийн картын линк
+  for (const p of await db.product.findMany({ where: { id: { in: productIds } }, select: { id: true, links: true } })) if (p.links.length) out.set(p.id, p.links);
+  productIds = productIds.filter((id) => !out.has(id));
   if (!productIds.length) return out;
   const rows = await db.$queryRaw<{ productId: number; links: string[]; link: string }[]>`
     SELECT DISTINCT ON ("productId") "productId", links, link FROM "BoardCard"
@@ -265,7 +269,11 @@ export async function listProducts(actor: UserActor, params: ListParams) {
 
 export async function getProduct(actor: UserActor, id: number) {
   assertView(actor);
-  return serializeProduct(await loadFull(id), actor.roles);
+  return withLinks(serializeProduct(await loadFull(id), actor.roles));
+}
+/** #241: засварын цонхонд — барааны линк (хоосон бол сүүлийн картынх; хадгалбал бараанд бичигдэнэ) */
+async function withLinks<T extends { id: number; links: string[] }>(x: T): Promise<T> {
+  return { ...x, links: (await productLinks([x.id])).get(x.id) ?? [] };
 }
 
 // ───────────────────────── шинэ бараа ─────────────────────────
@@ -273,6 +281,21 @@ export async function getProduct(actor: UserActor, id: number) {
 export interface ProductInput {
   code?: unknown; name?: unknown; description?: unknown; categoryId?: unknown; seasonId?: unknown;
   price?: unknown; costPrice?: unknown; colors?: unknown; sizes?: unknown; deliveryIncluded?: unknown;
+  /** #241: 5 хүртэл http(s) линк */
+  links?: unknown;
+}
+
+/** #241: линк — http(s), 1000 тэмдэгт, 5 хүртэл, давхардалгүй */
+export function cleanLinks(v: unknown): string[] {
+  const out: string[] = [];
+  for (const x of Array.isArray(v) ? v : []) {
+    const u = String(x ?? '').trim().slice(0, 1000);
+    if (!u) continue;
+    if (!/^https?:\/\/\S+$/i.test(u)) throw badRequest('Линк https:// -ээр эхэлсэн байх ёстой');
+    if (!out.includes(u)) out.push(u);
+  }
+  if (out.length > 5) throw badRequest('5 хүртэл линк');
+  return out;
 }
 
 export async function createProduct(actor: UserActor, input: ProductInput) {
@@ -290,6 +313,7 @@ export async function createProduct(actor: UserActor, input: ProductInput) {
   }
   const colors = cleanAxis(input.colors);
   const sizes = cleanAxis(input.sizes);
+  const links = cleanLinks(input.links);
   await assertRefsExist(categoryId, seasonId);
 
   const list = combos(colors, sizes);
@@ -297,7 +321,7 @@ export async function createProduct(actor: UserActor, input: ProductInput) {
     const p = await db.$transaction(async (tx) => {
       const created = await tx.product.create({
         data: {
-          code, name, description, categoryId, seasonId, price, costPrice, colors, sizes, deliveryIncluded: input.deliveryIncluded !== false,
+          code, name, description, categoryId, seasonId, price, costPrice, colors, sizes, links, deliveryIncluded: input.deliveryIncluded !== false,
           createdById: actor.id, updatedById: actor.id,
           variants: { create: list.map((c, i) => ({ code: variantCode(code, c), color: c.color, size: c.size, sortOrder: i })) },
         },
@@ -383,6 +407,12 @@ export async function updateProduct(actor: UserActor, id: number, input: UpdateI
       if (!canSeeCost(actor.roles)) throw forbidden('Өртөг засах эрхгүй');
       data.costPrice = v; changes.costPrice = { from: p.costPrice, to: v }; tags.add('cost');
     }
+  }
+
+  // #241: линк (Trello-гийн ERP бараатай картад ч шууд харагдана)
+  if (input.links !== undefined) {
+    const v = cleanLinks(input.links);
+    if (JSON.stringify(v) !== JSON.stringify(p.links)) { data.links = { set: v }; changes.links = { from: p.links, to: v }; tags.add('info'); }
   }
 
   // Хувилбарын тэнхлэгүүд
@@ -493,7 +523,7 @@ export async function updateProduct(actor: UserActor, id: number, input: UpdateI
   }
   if (Object.keys(variantChanges).length) { changes.variants = { from: null, to: variantChanges }; tags.add('variant'); }
 
-  if (Object.keys(changes).length === 0) return { product: serializeProduct(p, actor.roles), changed: false };
+  if (Object.keys(changes).length === 0) return { product: await withLinks(serializeProduct(p, actor.roles)), changed: false };
   // Тайлбар заавал (#29). Зөвхөн өртөг өөрчилсөн бол (зөвхөн СА/А хийнэ) тайлбаргүй хадгална (#32)
   const costOnly = Object.keys(changes).every((k) => k === 'costPrice');
   const problem = reasonProblem(opts.reason);
@@ -531,7 +561,7 @@ export async function updateProduct(actor: UserActor, id: number, input: UpdateI
       } as unknown as Prisma.InputJsonValue, tx, [...tags]);
       return tx.product.findUniqueOrThrow({ where: { id }, include: FULL_INCLUDE });
     });
-    return { product: serializeProduct(updated, actor.roles), changed: true };
+    return { product: await withLinks(serializeProduct(updated, actor.roles)), changed: true };
   } catch (e) {
     if (uniqueViolation(e)) throw conflict('Энэ код (эсвэл хувилбарын код) өөр бараанд ашиглагдаж байна', 'code_taken');
     throw e;
@@ -671,6 +701,15 @@ export async function bulkAssignCategory(actor: UserActor, input: { productIds: 
     }
   }, { timeout: 30000 });
   return { changed: toChange.length };
+}
+
+/** #241 (эзэн): Бараа хуудасны мөрөөс нэг барааг ангилах — зөвхөн Супер админ */
+export async function quickCategory(actor: UserActor, id: number, input: { categoryId?: unknown }) {
+  if (!actor.roles.includes('SUPER_ADMIN')) throw forbidden('Мөрөөс ангилахыг зөвхөн Супер админ хийнэ');
+  const categoryId = cleanRefId(input.categoryId);
+  const r = await bulkAssignCategory(actor, { productIds: [id], categoryId, reason: 'Бараа хуудасны мөрөөс ангилсан' });
+  const cat = categoryId ? await db.category.findUnique({ where: { id: categoryId }, select: { id: true, name: true, color: true } }) : null;
+  return { ok: true, changed: r.changed, category: cat };
 }
 
 // ───────────────────────── дараагийн код, хайлт, экспорт ─────────────────────────

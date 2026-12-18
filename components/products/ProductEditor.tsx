@@ -19,7 +19,7 @@ import { ProductHistoryList } from './ProductHistoryList';
 export interface Variant { id: number; code: string; color: string; size: string; label: string; priceOverride: number | null; price: number; isActive: boolean }
 export interface Img { id: string; color: string; isMain: boolean; sm: string; md: string; lg: string }
 export interface Product {
-  id: number; code: string; name: string; description: string | null; price: number; costPrice?: number | null; deliveryIncluded?: boolean;
+  id: number; code: string; name: string; description: string | null; links?: string[]; price: number; costPrice?: number | null; deliveryIncluded?: boolean;
   status: 'ACTIVE' | 'DISCONTINUED' | 'ARCHIVED'; statusLabel: string; statusNote: string | null;
   category: { id: number; name: string } | null; season: { id: number; name: string } | null;
   colors: string[]; sizes: string[]; version: number; variants: Variant[]; images: Img[];
@@ -46,6 +46,7 @@ export function ProductEditor({ product: initial, perms }: { product: Product | 
   const [code, setCode] = useState(initial?.code ?? '');
   const [name, setName] = useState(initial?.name ?? '');
   const [description, setDescription] = useState(initial?.description ?? '');
+  const [links, setLinks] = useState<string[]>(initial?.links?.length ? initial.links : ['']);
   const [categoryId, setCategoryId] = useState(initial?.category ? String(initial.category.id) : '');
   const [seasonId, setSeasonId] = useState(initial?.season ? String(initial.season.id) : '');
   const [price, setPrice] = useState(initial ? String(initial.price) : '');
@@ -90,7 +91,7 @@ export function ProductEditor({ product: initial, perms }: { product: Product | 
   useEffect(() => { if (!flash) return; const t = setTimeout(() => setFlash(null), 4000); return () => clearTimeout(t); }, [flash]);
 
   function resetFrom(p: Product) {
-    setProduct(p); setCode(p.code); setName(p.name); setDescription(p.description ?? '');
+    setProduct(p); setCode(p.code); setName(p.name); setDescription(p.description ?? ''); setLinks(p.links?.length ? p.links : ['']);
     setCategoryId(p.category ? String(p.category.id) : ''); setSeasonId(p.season ? String(p.season.id) : '');
     setPrice(String(p.price)); setCost(p.costPrice != null ? String(p.costPrice) : ''); setDelivery(p.deliveryIncluded ?? true);
     setColors(p.colors); setSizes(p.sizes); setVPatch({}); setHistoryKey((k) => k + 1);
@@ -116,6 +117,8 @@ export function ProductEditor({ product: initial, perms }: { product: Product | 
     if (code.trim().toUpperCase() !== product.code) c.code = code;
     if (name.trim() !== product.name) c.name = name;
     if ((description.trim() || null) !== (product.description ?? null)) c.description = description;
+    const ls = links.map((l) => l.trim()).filter(Boolean);
+    if (ls.join('\n') !== (product.links ?? []).join('\n')) c.links = ls;
     if ((categoryId || '') !== (product.category ? String(product.category.id) : '')) c.categoryId = categoryId || null;
     if ((seasonId || '') !== (product.season ? String(product.season.id) : '')) c.seasonId = seasonId || null;
     if (Number(price) !== product.price) c.price = price;
@@ -132,7 +135,7 @@ export function ProductEditor({ product: initial, perms }: { product: Product | 
     }).filter((o) => Object.keys(o).length > 1);
     if (vs.length) c.variants = vs;
     return c;
-  }, [product, code, name, description, categoryId, seasonId, price, cost, delivery, colors, sizes, vPatch, perms.cost]);
+  }, [product, code, name, description, links, categoryId, seasonId, price, cost, delivery, colors, sizes, vPatch, perms.cost]);
   const dirty = isNew ? true : !!changes && Object.keys(changes).length > 0;
 
   async function create() {
@@ -140,7 +143,7 @@ export function ProductEditor({ product: initial, perms }: { product: Product | 
     try {
       const r = await api<{ product: Product }>('/api/products', { method: 'POST', json: {
         code, name, description, categoryId: categoryId || null, seasonId: seasonId || null, price, deliveryIncluded: delivery,
-        ...(cost !== '' ? { costPrice: cost } : {}), colors, sizes,
+        ...(cost !== '' ? { costPrice: cost } : {}), colors, sizes, links: links.map((l) => l.trim()).filter(Boolean),
       } });
       if (pending.length) {
         const fails = await uploadFiles('Бараа бүртгэхэд оруулсан зураг', r.product.id);
@@ -275,6 +278,7 @@ export function ProductEditor({ product: initial, perms }: { product: Product | 
       {changes && ('categoryId' in changes) ? <li>Ангилал</li> : null}
       {changes && ('seasonId' in changes) ? <li>Улирал</li> : null}
       {changes && ('description' in changes) ? <li>Тайлбар</li> : null}
+      {changes && ('links' in changes) ? <li>🔗 Линк</li> : null}
       {changes && ('colors' in changes || 'sizes' in changes) ? <li>Өнгө / хэмжээ</li> : null}
       {changes && ('variants' in changes) ? <li>Хувилбарын үнэ / идэвх</li> : null}
     </ul>
@@ -308,6 +312,21 @@ export function ProductEditor({ product: initial, perms }: { product: Product | 
               <label htmlFor="p-desc" className="text-[13px] font-semibold text-muted">Тайлбар</label>
               <textarea id="p-desc" rows={3} value={description} onChange={(e) => setDescription(e.target.value)} disabled={ro} maxLength={3000}
                 className="rounded-xl border border-line bg-surface px-3.5 py-3 text-ink outline-none focus:border-accent disabled:opacity-60" />
+            </div>
+            {/* #241 (эзэн): линк — Trello-гийн энэ барааны картад ч шууд харагдана (нэг л газар хадгалагдана) */}
+            <div className="flex flex-col gap-1.5" data-product-links-edit>
+              <span className="text-[13px] font-semibold text-muted">🔗 Линк <span className="font-normal text-subtle">— Trello-гийн картад ч харагдана</span></span>
+              {ro ? (links.filter(Boolean).length ? links.filter(Boolean).map((u, i) => (
+                <a key={i} href={u} target="_blank" rel="noopener noreferrer nofollow" className="min-w-0 truncate text-[14px] font-semibold text-info hover:underline">↗ {u}</a>
+              )) : <span className="text-subtle">—</span>) : links.map((l, i) => (
+                <div key={i} className="flex min-w-0 gap-1.5">
+                  <input value={l} disabled={ro} maxLength={1000} placeholder="https://…" aria-label={`Линк ${i + 1}`} data-product-link-input
+                    onChange={(e) => setLinks(links.map((x, j) => (j === i ? e.target.value : x)))}
+                    className="h-11 min-w-0 flex-1 rounded-xl border border-line bg-surface px-3.5 text-[14px] text-ink outline-none focus:border-accent disabled:opacity-60" />
+                  {!ro && links.length > 1 ? <Button size="sm" variant="ghost" aria-label={`Линк ${i + 1} хасах`} onClick={() => setLinks(links.filter((_, j) => j !== i))}>✕</Button> : null}
+                </div>
+              ))}
+              {!ro && links.length < 5 ? <button type="button" onClick={() => setLinks([...links, ''])} className="w-fit text-[13px] font-semibold text-accent-ink">＋ Линк нэмэх</button> : null}
             </div>
             <div className="grid gap-4 sm:grid-cols-2">
               <Select id="p-cat" label="Ангилал" value={categoryId} onChange={(e) => setCategoryId(e.target.value)} disabled={ro}>

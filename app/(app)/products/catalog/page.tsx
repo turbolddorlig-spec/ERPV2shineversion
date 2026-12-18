@@ -14,7 +14,7 @@ export default async function CatalogPage() {
     <>
       <PageHeader back={{ href: '/products', label: 'Бараа руу буцах' }} title="Ангилал, улирал" subtitle="Барааг хайх, шүүхэд ашиглана" />
       <div className="grid gap-5 lg:grid-cols-2">
-        <CatalogClient kind="categories" title="Ангилал" />
+        <CatalogClient kind="categories" title="Ангилал" canDelete={user.roles.includes('SUPER_ADMIN')} />
         <CatalogClient kind="seasons" title="Улирал" />
       </div>
     </>

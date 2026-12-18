@@ -61,7 +61,8 @@ async function audit(page: Page): Promise<Issue[]> {
     }
     // 4) хүснэгтийн нүд хэт шахагдаж (үг бүр шинэ мөрөнд) уншигдахгүй болсон
     for (const td of Array.from(document.querySelectorAll<HTMLElement>('td'))) {
-      const len = (td.textContent ?? '').trim().length; const w = td.getBoundingClientRect().width;
+      // сонголтын (select) option-ууд нүдний текст биш — тоолохгүй
+      const len = (td.textContent ?? '').trim().length - Array.from(td.querySelectorAll('select')).reduce((n, x) => n + (x.textContent ?? '').length, 0); const w = td.getBoundingClientRect().width;
       if (td.offsetParent && ((len > 40 && w > 0 && w < 110) || (len > 80 && w > 0 && w < 170 && td.getBoundingClientRect().height > 120))) out.push({ kind: 'squeezed', text: (td.textContent ?? '').trim().slice(0, 60), w: Math.round(w), box: len });
     }
     return out;
@@ -115,6 +116,8 @@ async function main() {
     { name: 'Бараа жагсаалт: бүүстгүй', path: '/products', act: async (p) => { await p.locator('[data-boost-filter]').selectOption('none'); await p.waitForTimeout(1500); const m = p.locator('[data-product-links-more]:visible').first(); if (await m.count()) await m.click(); await p.waitForTimeout(300); } },
     { name: 'Бараа каталог', path: '/products/catalog' },
     { name: 'Бараа дэлгэрэнгүй', path: '/products/1' },
+    // #241: засварын цонхны «🔗 Линк» (урт линк багтах)
+    { name: 'Бараа засвар: линк', path: '/products/1?edit=1', act: async (p) => { await p.waitForSelector('[data-product-links-edit]'); await p.locator('[data-product-links-edit]').scrollIntoViewIfNeeded(); await p.waitForTimeout(300); } },
     { name: 'Агуулах үлдэгдэл', path: '/warehouse/products/1' },
     { name: 'Агуулах', path: '/warehouse' },
     { name: 'Агуулах (урт нэр, жолоочид)', path: '/warehouse', act: async (p) => { await p.fill('input[placeholder*="Код, нэр"]', '00001'); await p.waitForTimeout(1200); } },

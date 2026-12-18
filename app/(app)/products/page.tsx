@@ -17,6 +17,7 @@ export default async function ProductsPage() {
         canManageLists={canManageCatalogLists(user.roles)}
         canSeeHistory={canView(user.roles, 'product-history')}
         canChangeStatus={access === 'edit' && canChangeProductStatus(user.roles)}
+        canQuickCategory={access === 'edit' && user.roles.includes('SUPER_ADMIN')}
       />
     </>
   );

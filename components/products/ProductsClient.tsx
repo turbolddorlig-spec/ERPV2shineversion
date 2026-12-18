@@ -39,6 +39,25 @@ function hostOf(u: string) {
   try { const h = new URL(u).hostname.replace(/^www\./, ''); const parts = h.split('.'); return parts.length > 2 ? parts.slice(-2).join('.') : h; } catch { return u.slice(0, 24); }
 }
 
+/** #241 (эзэн): мөрөөс нэг товшилтоор ангилах — зөвхөн Супер админ */
+function QuickCategory({ item, cats, onDone }: { item: Item; cats: Opt[]; onDone: (msg: string | null, err?: string) => void }) {
+  const [busy, setBusy] = useState(false);
+  return (
+    <select aria-label={`${item.code} ангилах`} data-quick-cat={item.id} disabled={busy} value={item.category ? String(item.category.id) : ''}
+      onChange={async (e) => {
+        const v = e.target.value; setBusy(true);
+        try {
+          await api(`/api/products/${item.id}/category`, { method: 'POST', json: { categoryId: v ? Number(v) : null } });
+          onDone(`${item.code} → ${v ? cats.find((c) => String(c.id) === v)?.name ?? '' : 'ангилалгүй'}`);
+        } catch (er) { onDone(null, er instanceof ApiError ? er.message : 'Алдаа'); } finally { setBusy(false); }
+      }}
+      className={clsx('h-9 w-[140px] min-w-[140px] shrink-0 rounded-[10px] border px-2 text-[12.5px] font-semibold', item.category ? 'border-line bg-surface text-ink' : 'border-accent bg-accent-soft text-accent-ink')}>
+      <option value="">{item.category ? '— Ангилалгүй' : '🏷 Ангилах ▾'}</option>
+      {cats.filter((c) => c.isActive || c.id === item.category?.id).map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
+    </select>
+  );
+}
+
 /** #240: бүүсттэй бол «📣 N» (Active кампанит) */
 function BoostTag({ n }: { n?: number }) {
   if (!n) return null;
@@ -99,7 +118,7 @@ function OpenBtn({ id, code, canEdit, mobile }: { id: number; code: string; canE
   );
 }
 
-export function ProductsClient({ canEdit, showCost, canManageLists, canSeeHistory, canChangeStatus = false }: { canEdit: boolean; showCost: boolean; canManageLists: boolean; canSeeHistory: boolean; canChangeStatus?: boolean }) {
+export function ProductsClient({ canEdit, showCost, canManageLists, canSeeHistory, canChangeStatus = false, canQuickCategory = false }: { canEdit: boolean; showCost: boolean; canManageLists: boolean; canSeeHistory: boolean; canChangeStatus?: boolean; canQuickCategory?: boolean }) {
   const [q, setQ] = useState('');
   const [status, setStatus] = useState('live');
   const [categoryId, setCategoryId] = useState('');
@@ -152,6 +171,11 @@ export function ProductsClient({ canEdit, showCost, canManageLists, canSeeHistor
     }
   }, [q, status, categoryId, seasonId, sort, boost, page]);
   useEffect(() => { const t = setTimeout(load, q ? 250 : 0); return () => clearTimeout(t); }, [load, q]);
+  // #241: мөрөөс ангилсны дараа — мэдэгдэл, жагсаалт дахин (шүүлтүүрт тохирохгүй болсон бол алга болно)
+  const quickDone = (m: string | null, er?: string) => {
+    if (er) { setError(er); return; }
+    setFlash(`🏷 ${m}`); setTimeout(() => setFlash(null), 3500); void load();
+  };
   const loadArch = useCallback(async () => {
     if (!archTab) { setArch(null); return; }
     try { setArch(await api<{ archivable: number; discontinued: number; word: string }>('/api/products/bulk-archive')); } catch { setArch(null); }
@@ -251,7 +275,7 @@ export function ProductsClient({ canEdit, showCost, canManageLists, canSeeHistor
 
       <div className="hidden overflow-hidden rounded-[16px] border border-line bg-surface shadow-card md:block">
         <div className="overflow-x-auto">
-          <table className="w-full min-w-[960px] border-collapse text-[13.5px]">
+          <table className={clsx('w-full border-collapse text-[13.5px]', canQuickCategory ? 'min-w-[1120px]' : 'min-w-[960px]')}>
             <thead>
               <tr className="bg-surface2 text-left text-[12px] text-muted">
                 {canEdit ? <th scope="col" className="w-11 border-b border-line py-2.5 pl-4">
@@ -268,6 +292,7 @@ export function ProductsClient({ canEdit, showCost, canManageLists, canSeeHistor
                 <th scope="col" className="border-b border-line px-3 py-2.5 text-right font-bold">Үлдэгдэл</th>
                 <th scope="col" className="border-b border-line px-3 py-2.5 font-bold">Төлөв</th>
                 <th scope="col" className="border-b border-line px-3 py-2.5"><span className="sr-only">Үйлдэл</span></th>
+                {canQuickCategory ? <th scope="col" className="border-b border-line px-3 py-2.5 font-bold">Ангилах</th> : null}
               </tr>
             </thead>
             <tbody>
@@ -297,6 +322,7 @@ export function ProductsClient({ canEdit, showCost, canManageLists, canSeeHistor
                   <td className="border-b border-line px-3 py-2 text-right"><StockCell s={p.stock} /></td>
                   <td className="border-b border-line px-3 py-2"><span className="inline-flex flex-wrap items-center gap-1"><StatusBadge status={p.status} label={p.statusLabel} /><BoostTag n={p.boost} /></span></td>
                   <td className="border-b border-line px-3 py-2 text-right"><OpenBtn id={p.id} code={p.code} canEdit={canEdit} /></td>
+                  {canQuickCategory ? <td className="border-b border-line px-3 py-2"><QuickCategory item={p} cats={cats} onDone={quickDone} /></td> : null}
                 </tr>
                 {!collapsed.has(p.id) ? p.variants.map((v) => (
                   <tr key={`v${v.id}`} className={clsx('bg-surface2/30 text-[13px]', !v.isActive && 'opacity-55')}>
@@ -316,6 +342,7 @@ export function ProductsClient({ canEdit, showCost, canManageLists, canSeeHistor
                     <td className="border-b border-line/60 px-3 py-1.5 text-right"><StockCell s={v.stock} /></td>
                     <td className="border-b border-line/60 px-3 py-1.5">{v.isActive ? null : <Badge tone="neutral">Идэвхгүй</Badge>}</td>
                     <td className="border-b border-line/60" />
+                    {canQuickCategory ? <td className="border-b border-line/60" /> : null}
                   </tr>
                 )) : null}
                 </Fragment>
@@ -341,6 +368,7 @@ export function ProductsClient({ canEdit, showCost, canManageLists, canSeeHistor
             </div>
             <OpenBtn id={p.id} code={p.code} canEdit={canEdit} mobile />
             </div>
+            {canQuickCategory ? <div className="flex items-center gap-2 text-[12.5px] font-semibold text-muted">Ангилал <QuickCategory item={p} cats={cats} onDone={quickDone} /></div> : null}
             {p.variants.length ? (
               <>
                 <button type="button" aria-expanded={!collapsed.has(p.id)} onClick={() => toggleOpen(p.id)} className="inline-flex h-9 w-fit items-center gap-1 rounded-lg px-1 text-[13px] font-semibold text-muted">

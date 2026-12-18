@@ -142,12 +142,25 @@ export async function boardsFor(actor: UserActor) {
   return { boards: out, all };
 }
 
-type CardRow = Prisma.BoardCardGetPayload<{ include: { images: true; product: { select: { code: true; name: true; images: { select: { fileKey: true; width: true; height: true } } } }; _count: { select: { comments: true; images: true } } } }>;
+type CardRow = Prisma.BoardCardGetPayload<{ include: { images: true; product: { select: { code: true; name: true; links: true; images: { select: { fileKey: true; width: true; height: true } } } }; _count: { select: { comments: true; images: true } } } }>;
 /** Хуучин карт: links хоосон бол link */
 const linksOf = (c: { link: string; links: string[] }) => (c.links.length ? c.links : c.link ? [c.link] : []);
+/** #241: ERP бараатай карт — барааны линк (хоосон бол картынх) */
+const cardLinks = (c: { link: string; links: string[] }, productLinks?: string[] | null) => (productLinks?.length ? productLinks : linksOf(c));
+
+/** #241: ERP бараатай картын линк → барааны линк (Бараа хуудсанд, тэр барааны бүх картад шууд). Барааны засварын түүхэнд бичнэ */
+async function setProductLinksFromCard(tx: Prisma.TransactionClient, actor: UserActor, productId: number, links: string[], cardId: number) {
+  const ls = [...new Set(links.filter((u) => /^https?:\/\/\S+$/i.test(u)))].slice(0, MAX_LINKS);
+  const p = await tx.product.findUnique({ where: { id: productId }, select: { code: true, name: true, links: true } });
+  if (!p || JSON.stringify(p.links) === JSON.stringify(ls)) return;
+  await tx.product.update({ where: { id: productId }, data: { links: { set: ls }, version: { increment: 1 }, updatedById: actor.id } });
+  await writeAudit(actor, 'product.updated', 'Product', String(productId), {
+    reason: `Trello картаас линк (#${cardId})`, code: p.code, name: p.name, changes: { links: { from: p.links, to: ls } },
+  }, tx, ['info']);
+}
 const cardInclude = {
   images: { where: { deletedAt: null }, orderBy: [{ position: 'asc' as const }, { id: 'asc' as const }], take: 1 },
-  product: { select: { code: true, name: true, images: { where: { isMain: true }, take: 1, select: { fileKey: true, width: true, height: true } } } },
+  product: { select: { code: true, name: true, links: true, images: { where: { isMain: true }, take: 1, select: { fileKey: true, width: true, height: true } } } },
   _count: { select: { comments: true, images: { where: { deletedAt: null } } } },
 };
 
@@ -159,7 +172,7 @@ function cardView(c: CardRow, price: boolean, stock?: Map<number, StockBrief>) {
     createdAt: c.createdAt, createdByName: c.createdByName, date: c.datedAt ?? c.createdAt,
     cover: cover ? { sm: boardMediaUrl(cover.fileKey, 'sm'), md: boardMediaUrl(cover.fileKey, 'md'), w: cover.width, h: cover.height }
       : pimg ? { sm: mediaUrl(pimg.fileKey, 'sm'), md: mediaUrl(pimg.fileKey, 'md'), w: pimg.width, h: pimg.height } : null,
-    productId: c.productId, code: c.product?.code ?? null, links: linksOf(c),
+    productId: c.productId, code: c.product?.code ?? null, links: cardLinks(c, c.product?.links),
     ...(price && c.productId && stock ? { stock: stock.get(c.productId) ?? null } : {}),
     images: c._count.images, comments: c._count.comments,
     receipt: c.receiptId ? { id: c.receiptId, qty: c.receiptQty, at: c.receiptAt, by: c.receiptByName } : null,
@@ -425,11 +438,13 @@ export async function addCard(actor: UserActor, input: Record<string, unknown>) 
   const d = cardFields(input, x.price);
   // #229d: ERP-ийн бараанаас — нэр нь ERP-ийнх, зураг нь барааных (компанийн самбарт л)
   let productId: number | null = null;
+  let productLinksNow: string[] = [];
   if (input.productId !== undefined && input.productId !== null && input.productId !== '') {
     if (b.key !== 'company') throw badRequest('ERP-ийн бараа зөвхөн компанийн самбарт');
-    const p = await db.product.findUnique({ where: { id: cleanId(input.productId, 'Бараа') }, select: { id: true, name: true } });
+    const p = await db.product.findUnique({ where: { id: cleanId(input.productId, 'Бараа') }, select: { id: true, name: true, links: true } });
     if (!p) throw notFound('Бараа олдсонгүй');
     productId = p.id;
+    productLinksNow = p.links;
     if (!d.title) d.title = p.name.slice(0, 500);
   }
   // #229e (эзэн): тэр бараагаар өмнө карт байсан бол хамгийн сүүлийнхээс бүгд (тоо, линк, үнэ, карго, тэмдэглэл, зураг) дагана
@@ -457,6 +472,8 @@ export async function addCard(actor: UserActor, input: Record<string, unknown>) 
         price: String(d.price ?? ''), cargo: String(d.cargo ?? ''), createdById: actor.id, createdByName: actor.name, productId,
       },
     });
+    // #241: барааны линк эх сурвалж — карт нэмэхэд линк бичсэн бол бараанд; бичээгүй бол барааны линк (хоосон бол өмнөх картынх) харагдана
+    if (productId && ('links' in input || 'link' in input)) await setProductLinksFromCard(tx, actor, productId, (d.links as string[] | undefined) ?? [], c.id);
     if (prevImages.length) await tx.boardCardImage.createMany({ data: prevImages.map((i) => ({ cardId: c.id, fileKey: i.fileKey, width: i.width, height: i.height, position: i.position })) });
     await bump(tx, b.id);
     await writeAudit(actor, 'board.card_added', 'BoardCard', String(c.id), { boardId: b.id, column: col.name, title, ...(productId ? { productId } : {}), ...(prev ? { fromCardId: prev.id } : {}) }, tx, ['board']);
@@ -478,16 +495,18 @@ const LABELS: Record<string, string> = { title: 'Нэр', qty: 'Тоо', link: '
 export async function updateCard(actor: UserActor, cardId: unknown, input: Record<string, unknown>) {
   const { card, b, x } = await cardFor(actor, cardId, 'edit');
   const d = cardFields(input, x.price);
+  const plinks = card.productId ? (await db.product.findUnique({ where: { id: card.productId }, select: { links: true } }))?.links ?? null : null;
   const changes: Record<string, { from: unknown; to: unknown }> = {};
   for (const [k, v] of Object.entries(d)) {
     if (k === 'link') continue; // links-ээр бичигдэнэ
-    const before = k === 'links' ? linksOf(card) : (card as unknown as Record<string, unknown>)[k];
+    const before = k === 'links' ? cardLinks(card, plinks) : (card as unknown as Record<string, unknown>)[k];
     if (JSON.stringify(before) !== JSON.stringify(v)) changes[LABELS[k] ?? k] = { from: before, to: v };
   }
   if (!Object.keys(changes).length) return { ok: true };
   if (!String(d.title ?? card.title) && !(await db.boardCardImage.count({ where: { cardId: card.id, deletedAt: null } }))) throw badRequest('Картын нэр бичнэ үү');
   await inTx(async (tx) => {
     await tx.boardCard.update({ where: { id: card.id }, data: { ...d, version: { increment: 1 } } });
+    if (card.productId && changes[LABELS.links]) await setProductLinksFromCard(tx, actor, card.productId, (d.links as string[] | undefined) ?? [], card.id);
     await bump(tx, b.id);
     // Үнэ, каргоны өөрчлөлтийг түүхэнд бичнэ, гэхдээ үнэ харах эрхгүйд түүх нь ч харагдахгүй (cardDetail)
     await writeAudit(actor, 'board.card_updated', 'BoardCard', String(card.id), { changes } as Prisma.InputJsonValue, tx, ['board']);
@@ -619,7 +638,7 @@ export async function cardDetail(actor: UserActor, cardId: unknown) {
     db.boardCardComment.findMany({ where: { cardId: card.id }, orderBy: { id: 'asc' }, take: 200 }),
     db.auditLog.findMany({ where: { entityType: 'BoardCard', entityId: String(card.id) }, orderBy: { id: 'desc' }, take: 100, select: { id: true, action: true, actorName: true, at: true, details: true } }),
     db.boardColumn.findUnique({ where: { id: card.columnId }, select: { name: true } }),
-    card.productId ? db.product.findUnique({ where: { id: card.productId }, select: { id: true, code: true, name: true, images: { where: { isMain: true }, take: 1, select: { fileKey: true } }, variants: { where: { isActive: true }, orderBy: [{ sortOrder: 'asc' }, { id: 'asc' }], select: { id: true, code: true, color: true, size: true } } } }) : null,
+    card.productId ? db.product.findUnique({ where: { id: card.productId }, select: { id: true, code: true, name: true, links: true, images: { where: { isMain: true }, take: 1, select: { fileKey: true } }, variants: { where: { isActive: true }, orderBy: [{ sortOrder: 'asc' }, { id: 'asc' }], select: { id: true, code: true, color: true, size: true } } } }) : null,
   ]);
   const stock = product ? (await stockFor(x, b, [card]))?.get(product.id) ?? null : null;
   const hist = (x.edit || x.receipt ? history : []).map((h0) => {
@@ -635,7 +654,7 @@ export async function cardDetail(actor: UserActor, cardId: unknown) {
   }).filter((h): h is NonNullable<typeof h> => h !== null);
   return {
     card: {
-      id: card.id, boardId: card.boardId, columnId: card.columnId, columnName: column?.name ?? '', title: card.title, qty: card.qty, link: card.link, links: linksOf(card), note: card.note, isNew: card.isNew,
+      id: card.id, boardId: card.boardId, columnId: card.columnId, columnName: column?.name ?? '', title: card.title, qty: card.qty, link: card.link, links: cardLinks(card, product?.links), note: card.note, isNew: card.isNew,
       company: b.key === 'company', imageCount: images.length,
       product: product ? {
         id: product.id, code: product.code, name: product.name, thumb: product.images[0] ? mediaUrl(product.images[0].fileKey, 'sm') : null,

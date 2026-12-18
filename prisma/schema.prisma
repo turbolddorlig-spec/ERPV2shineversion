@@ -166,6 +166,8 @@ model Product {
   shelfCode        String?
   /// Зарах үнэд хүргэлтийн төлбөр багтсан эсэх (#43). Үгүй бол захиалгад хүргэлтийн төлбөр нэмэгдэнэ
   deliveryIncluded Boolean @default(true)
+  /// #241: линк (5 хүртэл) — Бараа хуудас, Trello-гийн ERP бараатай карт нэг эх сурвалж. Хоосон бол сүүлийн картын линк харагдана
+  links            String[] @default([])
 
   variants   ProductVariant[]
   images     ProductImage[]
