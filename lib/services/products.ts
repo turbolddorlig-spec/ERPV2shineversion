@@ -115,10 +115,29 @@ export interface ListParams {
   q?: string;
   categoryId?: number;
   seasonId?: number;
-  status?: 'live' | 'active' | 'discontinued' | 'archived' | 'all';
+  /** #238 unboosted: идэвхтэй, Барааны гарцад одоо бүүст 0 */
+  status?: 'live' | 'active' | 'discontinued' | 'archived' | 'all' | 'unboosted';
   /** #210 (эзэн): үлдэгдлээр эрэмбэлэх — агуулахуудын нийт үлдэгдэл (жагсаалтын «Үлдэгдэл» багана) */
   sort?: 'stock_desc' | 'stock_asc';
   page?: number;
+}
+
+/**
+ * #238 (эзэн): барааны линк = Татах самбар (аль ч самбар, архивласан ч) дээрх тэр барааны линктэй хамгийн сүүлд засварласан картын линкүүд.
+ * Линк нэг л газар (картад) хадгалагдана. Зөвхөн http(s).
+ */
+export async function productLinks(productIds: number[]): Promise<Map<number, string[]>> {
+  const out = new Map<number, string[]>();
+  if (!productIds.length) return out;
+  const rows = await db.$queryRaw<{ productId: number; links: string[]; link: string }[]>`
+    SELECT DISTINCT ON ("productId") "productId", links, link FROM "BoardCard"
+    WHERE "productId" = ANY(${productIds}::int[]) AND (cardinality(links) > 0 OR link <> '')
+    ORDER BY "productId", "updatedAt" DESC, id DESC`;
+  for (const r of rows) {
+    const ls = (r.links.length ? r.links : [r.link]).map((x) => x.trim()).filter((x) => /^https?:\/\//i.test(x));
+    if (ls.length) out.set(r.productId, ls);
+  }
+  return out;
 }
 
 export async function listProducts(actor: UserActor, params: ListParams) {
@@ -139,6 +158,12 @@ export async function listProducts(actor: UserActor, params: ListParams) {
   if (st === 'active') and.push({ status: 'ACTIVE' });
   if (st === 'discontinued') and.push({ status: 'DISCONTINUED' });
   if (st === 'archived') and.push({ status: 'ARCHIVED' });
+  if (st === 'unboosted') {
+    // #238 (эзэн): маркетинг бүүстгүй барааг хараад линкээр нь шинэ бичлэг бэлдэнэ
+    const boosted = (await db.productMarketing.findMany({ where: { zones: { gt: 0 } }, select: { productId: true } })).map((x) => x.productId);
+    and.push({ status: 'ACTIVE' }, ...(boosted.length ? [{ id: { notIn: boosted } }] : []));
+    if (!params.sort) params = { ...params, sort: 'stock_desc' };
+  }
   const where: Prisma.ProductWhereInput = and.length ? { AND: and } : {};
 
   const page = Math.max(1, Math.min(10000, Math.floor(params.page ?? 1)));
@@ -176,7 +201,7 @@ export async function listProducts(actor: UserActor, params: ListParams) {
     }),
   ]);
   // Үлдэгдэл (Модуль 2): агуулахуудын нийт ба захиалах боломжтой
-  const stock = await productStockTotals(rows.map((r) => r.id));
+  const [stock, links] = await Promise.all([productStockTotals(rows.map((r) => r.id)), productLinks(rows.map((r) => r.id))]);
   return {
     total, page, pageSize: PRODUCT_PAGE_SIZE,
     items: rows.map((r) => ({
@@ -188,6 +213,8 @@ export async function listProducts(actor: UserActor, params: ListParams) {
       attrs: r.variants.length === 1 && r.colors.length + r.sizes.length > 0 ? variantLabel(r.variants[0]!) : null,
       thumb: (() => { const m = r.images.find((i) => i.isMain) ?? r.images[0]; return m ? mediaUrl(m.fileKey, 'sm') : null; })(),
       updatedAt: r.updatedAt,
+      // #238: Татах самбарын хамгийн сүүлийн картын линкүүд (линкийг самбарт тавина)
+      links: links.get(r.id) ?? [],
       // Жагсаалтад бараа бүрийн доор догол мөрөөр харуулах хувилбарууд (#32)
       variants: r.variants.length > 1 ? r.variants.map((v) => {
         const img = v.color ? r.images.find((i) => i.color === v.color) : undefined;

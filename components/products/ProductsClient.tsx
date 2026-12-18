@@ -17,14 +17,41 @@ interface Item {
   id: number; code: string; name: string; price: number; costPrice?: number | null; status: 'ACTIVE' | 'DISCONTINUED' | 'ARCHIVED';
   statusLabel: string; category: { id: number; name: string; color: string } | null; season: { id: number; name: string } | null;
   variantCount: number; hasVariants: boolean; attrs: string | null; thumb: string | null; variants: Variant[]; stock: { total: number; available: number; driver: number };
+  links?: string[];
 }
 interface Variant { id: number; code: string; color: string; size: string; label: string; isActive: boolean; price: number; priceOverride: boolean; thumb: string | null; stock: { total: number; available: number; driver: number } }
 interface ListResp { items: Item[]; total: number; page: number; pageSize: number }
 interface Opt { id: number; name: string; color: string; isActive: boolean }
 
 const STATUS = [
-  { v: 'live', l: 'Зарагдаж буй' }, { v: 'active', l: 'Идэвхтэй' }, { v: 'discontinued', l: 'Зогсоосон' }, { v: 'archived', l: 'Архив' }, { v: 'all', l: 'Бүгд' },
+  { v: 'live', l: 'Зарагдаж буй' }, { v: 'active', l: 'Идэвхтэй' }, { v: 'unboosted', l: '💤 Бүүстгүй' }, { v: 'discontinued', l: 'Зогсоосон' }, { v: 'archived', l: 'Архив' }, { v: 'all', l: 'Бүгд' },
 ];
+
+/** https://detail.1688.com/offer/1.html → 1688.com */
+function hostOf(u: string) {
+  try { const h = new URL(u).hostname.replace(/^www\./, ''); const parts = h.split('.'); return parts.length > 2 ? parts.slice(-2).join('.') : h; } catch { return u.slice(0, 24); }
+}
+
+/** #238: Татах самбарын картын линкүүд — эхнийх нь ил, бусад нь «+N» дарахад */
+function LinksCell({ links, compact }: { links?: string[]; compact?: boolean }) {
+  const [more, setMore] = useState(false);
+  if (!links?.length) return compact ? null : <span className="text-subtle">—</span>;
+  const shown = more ? links : links.slice(0, 1);
+  return (
+    <span data-product-links className={clsx('flex min-w-0 gap-x-2 gap-y-0.5', more ? 'flex-col items-start' : 'flex-wrap items-center')}>
+      {shown.map((u, i) => (
+        <a key={i} href={u} target="_blank" rel="noopener noreferrer nofollow" title={u} data-product-link
+          className="inline-flex min-w-0 max-w-full items-center gap-1 font-semibold text-info hover:underline">
+          <span aria-hidden="true">↗</span><span className="truncate">{hostOf(u)}</span>
+        </a>
+      ))}
+      {links.length > 1 ? (
+        <button type="button" onClick={() => setMore((m) => !m)} aria-expanded={more} data-product-links-more
+          className="rounded-md px-1 text-[12px] font-bold text-muted hover:bg-surface2">{more ? 'хураах' : `+${links.length - 1}`}</button>
+      ) : null}
+    </span>
+  );
+}
 
 export function StatusBadge({ status, label }: { status: Item['status']; label: string }) {
   return <Badge tone={status === 'ACTIVE' ? 'ok' : status === 'DISCONTINUED' ? 'warn' : 'neutral'}>{label}</Badge>;
@@ -169,7 +196,7 @@ export function ProductsClient({ canEdit, showCost, canManageLists, canSeeHistor
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div role="group" aria-label="Төлөв" className="flex gap-1.5 overflow-x-auto">
           {STATUS.map((s) => (
-            <button key={s.v} type="button" aria-pressed={status === s.v} onClick={() => { setStatus(s.v); setPage(1); }}
+            <button key={s.v} type="button" aria-pressed={status === s.v} onClick={() => { setStatus(s.v); setPage(1); if (s.v === 'unboosted' && !sort) setSort('stock_desc'); }}
               className={clsx('h-10 shrink-0 rounded-full border px-4 text-[13.5px] font-semibold', status === s.v ? 'border-ink bg-ink text-on-ink' : 'border-line bg-surface text-ink')}>
               {s.l}
             </button>
@@ -205,7 +232,7 @@ export function ProductsClient({ canEdit, showCost, canManageLists, canSeeHistor
 
       <div className="hidden overflow-hidden rounded-[16px] border border-line bg-surface shadow-card md:block">
         <div className="overflow-x-auto">
-          <table className="w-full min-w-[860px] border-collapse text-[13.5px]">
+          <table className="w-full min-w-[960px] border-collapse text-[13.5px]">
             <thead>
               <tr className="bg-surface2 text-left text-[12px] text-muted">
                 {canEdit ? <th scope="col" className="w-11 border-b border-line py-2.5 pl-4">
@@ -215,6 +242,7 @@ export function ProductsClient({ canEdit, showCost, canManageLists, canSeeHistor
                 </th> : null}
                 <th scope="col" className="border-b border-line px-3 py-2.5 font-bold">Бараа</th>
                 <th scope="col" className="border-b border-line px-3 py-2.5 font-bold">Ангилал</th>
+                <th scope="col" className="border-b border-line px-3 py-2.5 font-bold">Линк</th>
                 <th scope="col" className="border-b border-line px-3 py-2.5 text-right font-bold">Үнэ</th>
                 {showCost ? <th scope="col" className="border-b border-line px-3 py-2.5 text-right font-bold">Өртөг</th> : null}
                 <th scope="col" className="border-b border-line px-3 py-2.5 font-bold">Өнгө / хэмжээ</th>
@@ -239,6 +267,7 @@ export function ProductsClient({ canEdit, showCost, canManageLists, canSeeHistor
                     {p.category ? <span className="inline-flex items-center gap-1.5 text-[13px]"><span aria-hidden="true" className="h-2.5 w-2.5 rounded-[3px]" style={{ background: CATEGORY_DOT[p.category.color] }} />{p.category.name}</span> : <span className="text-subtle">—</span>}
                     {p.season ? <span className="block text-[12px] text-subtle">{p.season.name}</span> : null}
                   </td>
+                  <td className="max-w-[180px] border-b border-line px-3 py-2"><LinksCell links={p.links} /></td>
                   <td className="border-b border-line px-3 py-2 text-right font-bold">{money(p.price)}</td>
                   {showCost ? <td className="border-b border-line px-3 py-2 text-right text-muted">{money(p.costPrice)}</td> : null}
                   <td className="border-b border-line px-3 py-2 text-muted">{p.variants.length ? (
@@ -260,6 +289,7 @@ export function ProductsClient({ canEdit, showCost, canManageLists, canSeeHistor
                         <span className="flex min-w-0 flex-col leading-tight"><span className="font-semibold">{v.label}</span><span className="text-[11.5px] text-subtle">{v.code}</span></span>
                       </span>
                     </td>
+                    <td className="border-b border-line/60 px-3 py-1.5" />
                     <td className="border-b border-line/60 px-3 py-1.5" />
                     <td className={clsx('border-b border-line/60 px-3 py-1.5 text-right font-semibold', v.priceOverride && 'text-accent-ink')}>{money(v.price)}</td>
                     {showCost ? <td className="border-b border-line/60 px-3 py-1.5 text-right text-subtle">{money(p.costPrice)}</td> : null}
@@ -286,6 +316,7 @@ export function ProductsClient({ canEdit, showCost, canManageLists, canSeeHistor
               <span className="flex min-w-0 flex-1 flex-col gap-0.5">
                 <span className="truncate text-[15px] font-bold">{p.name}</span>
                 <span className="text-[12.5px] text-subtle">{p.code} · {p.hasVariants ? `${p.variantCount} хувилбар` : p.attrs ?? 'Үндсэн'}</span>
+                {p.links?.length ? <span className="text-[13px]"><LinksCell links={p.links} compact /></span> : null}
                 <span className="flex flex-wrap items-center gap-2"><span className="text-[14.5px] font-extrabold">{money(p.price)}</span><StatusBadge status={p.status} label={p.statusLabel} /><span className="text-[12.5px] text-muted">Үлдэгдэл <StockCell s={p.stock} /></span></span>
               </span>
             </div>

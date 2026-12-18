@@ -474,3 +474,40 @@ describe('эвдэрхий зураг', () => {
     await err(I.addProductImage(a, p.id, corrupt, { reason: 'Зураг нэмэв' }), 400, 'image_invalid');
   });
 });
+
+describe('#238 Бараа: «💤 Бүүстгүй» таб, Татах самбарын линк', () => {
+  beforeEach(async () => { await resetDb(db as never); });
+  it('бүүст 0 идэвхтэй бараа үлдэгдэл ихээс бага; линк = сүүлд засварласан линктэй карт (http(s) л); маркетинг харна', async () => {
+    const sa = await actor(['SUPER_ADMIN']); const mk = await actor(['MARKETING']);
+    const W = await import('@/lib/services/stock/warehouses'); const D = await import('@/lib/services/stock/docs');
+    const B = await import('@/lib/services/board'); const OF = await import('@/lib/services/outflow');
+    const { randomUUID } = await import('node:crypto');
+    const a = await P.createProduct(sa, { code: 'UB-A', name: 'Бага үлдэгдэл', price: 1000 });
+    const b = await P.createProduct(sa, { code: 'UB-B', name: 'Их үлдэгдэл', price: 1000 });
+    const c = await P.createProduct(sa, { code: 'UB-C', name: 'Бүүсттэй', price: 1000 });
+    const d = await P.createProduct(sa, { code: 'UB-D', name: 'Зогсоосон', price: 1000 });
+    await db.product.update({ where: { id: d.id }, data: { status: 'DISCONTINUED' } });
+    const wh = (await W.createWarehouse(sa, { name: 'Төв' })).id;
+    await D.createReceipt(sa, { warehouseId: wh, lines: [{ variantId: a.variants[0]!.id, qty: 5 }, { variantId: b.variants[0]!.id, qty: 50 }, { variantId: c.variants[0]!.id, qty: 99 }], idemKey: randomUUID() });
+    await OF.saveBoost(sa, { productId: c.id, zones: 1 });
+    await OF.saveBoost(sa, { productId: a.id, zones: 0 }); // бүүст унтарсан → бүүстгүй
+    const ub = await P.listProducts(mk, { status: 'unboosted' });
+    expect(ub.items.map((x) => x.code)).toEqual(['UB-B', 'UB-A']);
+    expect((await P.listProducts(mk, { status: 'unboosted', q: 'бага' })).items.map((x) => x.code)).toEqual(['UB-A']);
+
+    // линк: Татах самбарын картаас (сүүлд засварласан, линктэй); javascript: гэх мэт хасагдана
+    const bid = (await B.boardsFor(sa)).boards.find((x) => x.kind === 'company')!.id;
+    const col = (await B.addColumn(sa, { boardId: bid, name: 'Татах' })).id;
+    const mk1 = (over: Record<string, unknown>) => db.boardCard.create({ data: { boardId: bid, columnId: col, position: 1, createdByName: 'x', productId: b.id, ...over } });
+    await mk1({ links: ['https://old.example.com/1'], updatedAt: new Date(Date.now() - 86_400_000) });
+    await mk1({ links: ['https://detail.1688.com/offer/9.html', 'javascript:alert(1)', 'https://item.taobao.com/x'], archivedAt: new Date() });
+    await mk1({ links: [], link: '' }); // линкгүй шинэ карт — тооцохгүй
+    await db.boardCard.create({ data: { boardId: bid, columnId: col, position: 2, createdByName: 'x', productId: a.id, link: 'https://shop.example.mn/a' } });
+    const r = await P.listProducts(mk, { status: 'unboosted' });
+    expect(r.items.map((x) => [x.code, x.links])).toEqual([
+      ['UB-B', ['https://detail.1688.com/offer/9.html', 'https://item.taobao.com/x']],
+      ['UB-A', ['https://shop.example.mn/a']],
+    ]);
+    expect((await P.listProducts(sa, { q: 'UB-C' })).items[0]!.links).toEqual([]);
+  });
+});

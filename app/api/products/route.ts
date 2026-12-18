@@ -13,7 +13,7 @@ export async function GET(req: NextRequest) {
       q: sp.get('q') ?? undefined,
       categoryId: Number(sp.get('categoryId')) || undefined,
       seasonId: Number(sp.get('seasonId')) || undefined,
-      status: st === 'active' || st === 'discontinued' || st === 'archived' || st === 'all' ? st : 'live',
+      status: st === 'active' || st === 'discontinued' || st === 'archived' || st === 'all' || st === 'unboosted' ? st : 'live',
       sort: sp.get('sort') === 'stock_desc' || sp.get('sort') === 'stock_asc' ? (sp.get('sort') as 'stock_desc' | 'stock_asc') : undefined,
       page: Number(sp.get('page')) || 1,
     }));
