@@ -511,3 +511,38 @@ describe('#238 Бараа: «💤 Бүүстгүй» таб, Татах самб
     expect((await P.listProducts(sa, { q: 'UB-C' })).items[0]!.links).toEqual([]);
   });
 });
+
+describe('#240 Бараа: бүүстээр шүүх (0 / 1 / 2 / 3+ / огт бүүстлээгүй)', () => {
+  beforeEach(async () => { await resetDb(db as never); });
+  it('1 Active кампанит = 1 бүүст; «огт бүүстлээгүй» = орлогоос хойш захиалгагүй (цуцалсан ч тооцно), бүүст 0, орлогогүй бол орохгүй', async () => {
+    const sa = await actor(['SUPER_ADMIN']); const op = await actor(['OPERATOR']);
+    const W = await import('@/lib/services/stock/warehouses'); const D = await import('@/lib/services/stock/docs');
+    const OF = await import('@/lib/services/outflow'); const O = await import('@/lib/services/orders/orders'); const A = await import('@/lib/services/orders/admin');
+    const U = await import('@/lib/ubdate');
+    const { randomUUID } = await import('node:crypto');
+    const mkP = async (code: string) => P.createProduct(sa, { code, name: code, price: 1000 });
+    const [z0, z1, z2, z3, z5, nv, sold, canc, norec, pre] = await Promise.all(['Z0', 'Z1', 'Z2', 'Z3', 'Z5', 'NV', 'SOLD', 'CANC', 'NOREC', 'PRE'].map(mkP));
+    for (const [p, n] of [[z1, 1], [z2, 2], [z3, 3], [z5, 5]] as const) await OF.saveBoost(sa, { productId: p.id, zones: n });
+    const codes = async (boost: 'none' | '1' | '2' | '3' | 'never') => (await P.listProducts(sa, { boost, q: '' })).items.map((x) => x.code).sort();
+    expect(await codes('1')).toEqual(['Z1']);
+    expect(await codes('2')).toEqual(['Z2']);
+    expect(await codes('3')).toEqual(['Z3', 'Z5']);
+    expect((await P.listProducts(sa, { q: 'Z5' })).items[0]!.boost).toBe(5);
+
+    // орлого: «PRE»-д орлогын өмнө захиалга (тооцохгүй), SOLD/CANC-д орлогын дараа
+    const page = (await A.savePage(sa, { name: 'p240' })).id;
+    let ph = 0;
+    const order = async (variantId: number) => (await O.createOrder(op, { phone: String(99240000 + ++ph), province: 'Улаанбаатар', district: 'Баянзүрх', khoroo: 13, addressDetail: 'Тест', pageId: page, lines: [{ variantId, qty: 1 }], idemKey: randomUUID(), deliveryDate: U.ubDay(new Date(), 1) })).order.id;
+    const wh = (await W.createWarehouse(sa, { name: 'Төв' })).id;
+    const preOrder = await order(pre.variants[0]!.id).catch(() => null); // үлдэгдэлгүй бол захиалга үүсэхгүй байж болно
+    if (preOrder) await db.order.update({ where: { id: preOrder }, data: { createdAt: new Date(Date.now() - 86_400_000) } });
+    await D.createReceipt(sa, { warehouseId: wh, lines: [z0, z1, nv, sold, canc, pre].map((p) => ({ variantId: p.variants[0]!.id, qty: 10 })), idemKey: randomUUID() });
+    await order(sold.variants[0]!.id);
+    const c = await order(canc.variants[0]!.id);
+    await db.order.update({ where: { id: c }, data: { status: 'CANCELLED', cancelledAt: new Date() } });
+    await P.neverSoldIds(true);
+    expect(await codes('never')).toEqual(['NV', 'PRE', 'Z0']); // Z1 бүүсттэй, NOREC орлогогүй
+    expect(await codes('none')).toEqual(['CANC', 'NOREC', 'NV', 'PRE', 'SOLD', 'Z0']);
+    void norec;
+  });
+});

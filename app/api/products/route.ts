@@ -16,6 +16,7 @@ export async function GET(req: NextRequest) {
       status: st === 'active' || st === 'discontinued' || st === 'archived' || st === 'all' || st === 'unboosted' ? st : 'live',
       sort: sp.get('sort') === 'stock_desc' || sp.get('sort') === 'stock_asc' ? (sp.get('sort') as 'stock_desc' | 'stock_asc') : undefined,
       page: Number(sp.get('page')) || 1,
+      boost: (['none', '1', '2', '3', 'never'] as const).find((x) => x === sp.get('boost')),
     }));
   } catch (e) { return errorResponse(e); }
 }

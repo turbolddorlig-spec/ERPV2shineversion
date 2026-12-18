@@ -119,6 +119,8 @@ export interface ListParams {
   status?: 'live' | 'active' | 'discontinued' | 'archived' | 'all' | 'unboosted';
   /** #210 (эзэн): үлдэгдлээр эрэмбэлэх — агуулахуудын нийт үлдэгдэл (жагсаалтын «Үлдэгдэл» багана) */
   sort?: 'stock_desc' | 'stock_asc';
+  /** #240 бүүстээр: none = 0, 1, 2, 3 = 3+, never = анх орлогоос хойш захиалгагүй (бүүст 0) */
+  boost?: 'none' | '1' | '2' | '3' | 'never';
   page?: number;
 }
 
@@ -140,6 +142,24 @@ export async function productLinks(productIds: number[]): Promise<Map<number, st
   return out;
 }
 
+/**
+ * #240 (эзэн): «Огт бүүстлээгүй» — орлого орсон, анхны орлогоос хойш нэг ч захиалга (цуцалсан ч) үүсээгүй бараа.
+ * Бүх агуулахын RECEIPT-ийг уншдаг тул 60 секунд кэшлэнэ.
+ */
+let neverCache: { at: number; ids: number[] } | null = null;
+export async function neverSoldIds(fresh = false): Promise<number[]> {
+  if (!fresh && neverCache && Date.now() - neverCache.at < 60_000) return neverCache.ids;
+  const rows = await db.$queryRaw<{ pid: number }[]>`
+    WITH fr AS (
+      SELECT v."productId" AS pid, min(m.at) AS at FROM "StockMove" m JOIN "ProductVariant" v ON v.id = m."variantId"
+      WHERE m.type = 'RECEIPT' GROUP BY 1)
+    SELECT fr.pid FROM fr WHERE NOT EXISTS (
+      SELECT 1 FROM "ProductVariant" v2 JOIN "OrderLine" l ON l."variantId" = v2.id JOIN "Order" o ON o.id = l."orderId"
+      WHERE v2."productId" = fr.pid AND o."createdAt" >= fr.at)`;
+  neverCache = { at: Date.now(), ids: rows.map((r) => r.pid) };
+  return neverCache.ids;
+}
+
 export async function listProducts(actor: UserActor, params: ListParams) {
   assertView(actor);
   const and: Prisma.ProductWhereInput[] = [];
@@ -158,11 +178,20 @@ export async function listProducts(actor: UserActor, params: ListParams) {
   if (st === 'active') and.push({ status: 'ACTIVE' });
   if (st === 'discontinued') and.push({ status: 'DISCONTINUED' });
   if (st === 'archived') and.push({ status: 'ARCHIVED' });
-  if (st === 'unboosted') {
-    // #238 (эзэн): маркетинг бүүстгүй барааг хараад линкээр нь шинэ бичлэг бэлдэнэ
-    const boosted = (await db.productMarketing.findMany({ where: { zones: { gt: 0 } }, select: { productId: true } })).map((x) => x.productId);
-    and.push({ status: 'ACTIVE' }, ...(boosted.length ? [{ id: { notIn: boosted } }] : []));
-    if (!params.sort) params = { ...params, sort: 'stock_desc' };
+  // #238: хуучин «unboosted» таб = идэвхтэй + бүүстгүй
+  if (st === 'unboosted') { and.push({ status: 'ACTIVE' }); if (!params.boost) params = { ...params, boost: 'none' }; }
+  // #240 (эзэн): бүүстээр шүүх — 1 Active кампанит = 1 бүүст (ProductMarketing.zones)
+  const bf = params.boost;
+  if (bf) {
+    if (bf === 'none' || bf === 'never') {
+      const boosted = (await db.productMarketing.findMany({ where: { zones: { gt: 0 } }, select: { productId: true } })).map((x) => x.productId);
+      if (boosted.length) and.push({ id: { notIn: boosted } });
+      if (bf === 'never') and.push({ id: { in: await neverSoldIds() } });
+      if (!params.sort) params = { ...params, sort: 'stock_desc' };
+    } else {
+      const zones = bf === '3' ? { gte: 3 } : Number(bf);
+      and.push({ id: { in: (await db.productMarketing.findMany({ where: { zones }, select: { productId: true } })).map((x) => x.productId) } });
+    }
   }
   const where: Prisma.ProductWhereInput = and.length ? { AND: and } : {};
 
@@ -201,7 +230,10 @@ export async function listProducts(actor: UserActor, params: ListParams) {
     }),
   ]);
   // Үлдэгдэл (Модуль 2): агуулахуудын нийт ба захиалах боломжтой
-  const [stock, links] = await Promise.all([productStockTotals(rows.map((r) => r.id)), productLinks(rows.map((r) => r.id))]);
+  const ids = rows.map((r) => r.id);
+  const [stock, links, pm] = await Promise.all([productStockTotals(ids), productLinks(ids),
+    ids.length ? db.productMarketing.findMany({ where: { productId: { in: ids }, zones: { gt: 0 } }, select: { productId: true, zones: true } }) : Promise.resolve([])]);
+  const boostOf = new Map(pm.map((x) => [x.productId, x.zones]));
   return {
     total, page, pageSize: PRODUCT_PAGE_SIZE,
     items: rows.map((r) => ({
@@ -215,6 +247,8 @@ export async function listProducts(actor: UserActor, params: ListParams) {
       updatedAt: r.updatedAt,
       // #238: Татах самбарын хамгийн сүүлийн картын линкүүд (линкийг самбарт тавина)
       links: links.get(r.id) ?? [],
+      // #240: одоогийн бүүстийн тоо (Active кампанит)
+      boost: boostOf.get(r.id) ?? 0,
       // Жагсаалтад бараа бүрийн доор догол мөрөөр харуулах хувилбарууд (#32)
       variants: r.variants.length > 1 ? r.variants.map((v) => {
         const img = v.color ? r.images.find((i) => i.color === v.color) : undefined;

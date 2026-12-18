@@ -111,8 +111,8 @@ async function main() {
     { name: 'Падааны түүх', path: '/handover/history' },
     ...(ids.handover ? [{ name: 'Падаан хэвлэх', path: `/print/handover/${ids.handover}` }] : []),
     { name: 'Бараа жагсаалт', path: '/products' },
-    // #238: «💤 Бүүстгүй» таб, Татах самбарын линк мөрөнд (+N дэлгэсэн)
-    { name: 'Бараа жагсаалт: бүүстгүй', path: '/products', act: async (p) => { await p.getByRole('button', { name: '💤 Бүүстгүй' }).click(); await p.waitForTimeout(1500); const m = p.locator('[data-product-links-more]:visible').first(); if (await m.count()) await m.click(); await p.waitForTimeout(300); } },
+    // #238/#240: «Бүүст ▾» → Бүүстгүй, Татах самбарын линк мөрөнд (+N дэлгэсэн)
+    { name: 'Бараа жагсаалт: бүүстгүй', path: '/products', act: async (p) => { await p.locator('[data-boost-filter]').selectOption('none'); await p.waitForTimeout(1500); const m = p.locator('[data-product-links-more]:visible').first(); if (await m.count()) await m.click(); await p.waitForTimeout(300); } },
     { name: 'Бараа каталог', path: '/products/catalog' },
     { name: 'Бараа дэлгэрэнгүй', path: '/products/1' },
     { name: 'Агуулах үлдэгдэл', path: '/warehouse/products/1' },

@@ -18,18 +18,31 @@ interface Item {
   statusLabel: string; category: { id: number; name: string; color: string } | null; season: { id: number; name: string } | null;
   variantCount: number; hasVariants: boolean; attrs: string | null; thumb: string | null; variants: Variant[]; stock: { total: number; available: number; driver: number };
   links?: string[];
+  boost?: number;
 }
 interface Variant { id: number; code: string; color: string; size: string; label: string; isActive: boolean; price: number; priceOverride: boolean; thumb: string | null; stock: { total: number; available: number; driver: number } }
 interface ListResp { items: Item[]; total: number; page: number; pageSize: number }
 interface Opt { id: number; name: string; color: string; isActive: boolean }
 
 const STATUS = [
-  { v: 'live', l: 'Зарагдаж буй' }, { v: 'active', l: 'Идэвхтэй' }, { v: 'unboosted', l: '💤 Бүүстгүй' }, { v: 'discontinued', l: 'Зогсоосон' }, { v: 'archived', l: 'Архив' }, { v: 'all', l: 'Бүгд' },
+  { v: 'live', l: 'Зарагдаж буй' }, { v: 'active', l: 'Идэвхтэй' }, { v: 'discontinued', l: 'Зогсоосон' }, { v: 'archived', l: 'Архив' }, { v: 'all', l: 'Бүгд' },
+];
+
+/** #240 (эзэн): бүүстээр — 1 Active кампанит = 1 бүүст */
+const BOOST = [
+  { v: '', l: 'Бүх бүүст' }, { v: 'none', l: '💤 Бүүстгүй бараа' }, { v: '1', l: '1 бүүсттэй бараа' }, { v: '2', l: '2 бүүсттэй бараа' },
+  { v: '3', l: '3+ бүүсттэй бараа' }, { v: 'never', l: '🆕 Огт бүүстлээгүй бараа' },
 ];
 
 /** https://detail.1688.com/offer/1.html → 1688.com */
 function hostOf(u: string) {
   try { const h = new URL(u).hostname.replace(/^www\./, ''); const parts = h.split('.'); return parts.length > 2 ? parts.slice(-2).join('.') : h; } catch { return u.slice(0, 24); }
+}
+
+/** #240: бүүсттэй бол «📣 N» (Active кампанит) */
+function BoostTag({ n }: { n?: number }) {
+  if (!n) return null;
+  return <span data-boost-tag title={`${n} бүүст (Active кампанит)`} className="rounded-md bg-accent-soft px-1.5 py-0.5 text-[11.5px] font-extrabold text-accent-ink tabular-nums">📣 {n}</span>;
 }
 
 /** #238: Татах самбарын картын линкүүд — эхнийх нь ил, бусад нь «+N» дарахад */
@@ -92,6 +105,7 @@ export function ProductsClient({ canEdit, showCost, canManageLists, canSeeHistor
   const [categoryId, setCategoryId] = useState('');
   const [seasonId, setSeasonId] = useState('');
   const [sort, setSort] = useState('');
+  const [boost, setBoost] = useState('');
   const [page, setPage] = useState(1);
   const [data, setData] = useState<ListResp | null>(null);
   const [loading, setLoading] = useState(true);
@@ -127,6 +141,7 @@ export function ProductsClient({ canEdit, showCost, canManageLists, canSeeHistor
     if (categoryId) sp.set('categoryId', categoryId);
     if (seasonId) sp.set('seasonId', seasonId);
     if (sort) sp.set('sort', sort);
+    if (boost) sp.set('boost', boost);
     try {
       const r = await api<ListResp>(`/api/products?${sp}`);
       if (id === reqId.current) setData(r);
@@ -135,7 +150,7 @@ export function ProductsClient({ canEdit, showCost, canManageLists, canSeeHistor
     } finally {
       if (id === reqId.current) setLoading(false);
     }
-  }, [q, status, categoryId, seasonId, sort, page]);
+  }, [q, status, categoryId, seasonId, sort, boost, page]);
   useEffect(() => { const t = setTimeout(load, q ? 250 : 0); return () => clearTimeout(t); }, [load, q]);
   const loadArch = useCallback(async () => {
     if (!archTab) { setArch(null); return; }
@@ -186,6 +201,10 @@ export function ProductsClient({ canEdit, showCost, canManageLists, canSeeHistor
           <option value="">Бүх улирал</option>
           {seasons.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
         </Select>
+        <Select id="f-boost" value={boost} onChange={(e) => { const v = e.target.value; setBoost(v); setPage(1); if ((v === 'none' || v === 'never') && !sort) setSort('stock_desc'); }}
+          className="flex-[1_1_170px] md:flex-none" aria-label="Бүүст" data-boost-filter>
+          {BOOST.map((b) => <option key={b.v} value={b.v}>{b.l}</option>)}
+        </Select>
         <Select id="f-sort" value={sort} onChange={(e) => { setSort(e.target.value); setPage(1); }} className="flex-[1_1_170px] md:flex-none" aria-label="Эрэмбэ" data-sort>
           <option value="">Сүүлд засварласан</option>
           <option value="stock_desc">Үлдэгдэл: ихээс бага</option>
@@ -196,7 +215,7 @@ export function ProductsClient({ canEdit, showCost, canManageLists, canSeeHistor
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div role="group" aria-label="Төлөв" className="flex gap-1.5 overflow-x-auto">
           {STATUS.map((s) => (
-            <button key={s.v} type="button" aria-pressed={status === s.v} onClick={() => { setStatus(s.v); setPage(1); if (s.v === 'unboosted' && !sort) setSort('stock_desc'); }}
+            <button key={s.v} type="button" aria-pressed={status === s.v} onClick={() => { setStatus(s.v); setPage(1); }}
               className={clsx('h-10 shrink-0 rounded-full border px-4 text-[13.5px] font-semibold', status === s.v ? 'border-ink bg-ink text-on-ink' : 'border-line bg-surface text-ink')}>
               {s.l}
             </button>
@@ -276,7 +295,7 @@ export function ProductsClient({ canEdit, showCost, canManageLists, canSeeHistor
                     </button>
                   ) : p.attrs ? <span className="font-semibold text-ink">{p.attrs}</span> : 'Үндсэн'}</td>
                   <td className="border-b border-line px-3 py-2 text-right"><StockCell s={p.stock} /></td>
-                  <td className="border-b border-line px-3 py-2"><StatusBadge status={p.status} label={p.statusLabel} /></td>
+                  <td className="border-b border-line px-3 py-2"><span className="inline-flex flex-wrap items-center gap-1"><StatusBadge status={p.status} label={p.statusLabel} /><BoostTag n={p.boost} /></span></td>
                   <td className="border-b border-line px-3 py-2 text-right"><OpenBtn id={p.id} code={p.code} canEdit={canEdit} /></td>
                 </tr>
                 {!collapsed.has(p.id) ? p.variants.map((v) => (
@@ -317,7 +336,7 @@ export function ProductsClient({ canEdit, showCost, canManageLists, canSeeHistor
                 <span className="truncate text-[15px] font-bold">{p.name}</span>
                 <span className="text-[12.5px] text-subtle">{p.code} · {p.hasVariants ? `${p.variantCount} хувилбар` : p.attrs ?? 'Үндсэн'}</span>
                 {p.links?.length ? <span className="text-[13px]"><LinksCell links={p.links} compact /></span> : null}
-                <span className="flex flex-wrap items-center gap-2"><span className="text-[14.5px] font-extrabold">{money(p.price)}</span><StatusBadge status={p.status} label={p.statusLabel} /><span className="text-[12.5px] text-muted">Үлдэгдэл <StockCell s={p.stock} /></span></span>
+                <span className="flex flex-wrap items-center gap-2"><span className="text-[14.5px] font-extrabold">{money(p.price)}</span><StatusBadge status={p.status} label={p.statusLabel} /><BoostTag n={p.boost} /><span className="text-[12.5px] text-muted">Үлдэгдэл <StockCell s={p.stock} /></span></span>
               </span>
             </div>
             <OpenBtn id={p.id} code={p.code} canEdit={canEdit} mobile />
