@@ -189,7 +189,6 @@ async function main() {
     { name: 'Бараа татах самбар: Бүх бараа (маркетинг)', path: '/board', as: '80000140', act: async (p) => { await p.waitForSelector('[data-board-all]'); await p.waitForTimeout(800); } },
     { name: 'Барааны гарц: бараа татах', path: '/goods-outflow?tab=reorder' },
     { name: 'Барааны гарц: нөөцийн цонх', path: '/goods-outflow?sort=cover', act: async (p) => { await p.locator('[data-reorder-chip]:visible').first().click(); await p.waitForTimeout(1500); } },
-    { name: 'Барааны гарц: хангаагүй пэйж', path: '/goods-outflow', act: async (p) => { const b = p.locator('[data-pageshort-btn]'); if (await b.count()) { await b.click(); await p.waitForTimeout(1500); } } },
     { name: 'Барааны гарц: тохиргоо', path: '/goods-outflow', act: async (p) => { await p.getByRole('button', { name: 'Бусад цэс' }).click(); await p.getByRole('button', { name: 'Тохиргоо' }).click(); await p.waitForTimeout(800); } },
     { name: 'Барааны гарц (маркетинг): өөрийн ажил', path: '/goods-outflow', as: MARKETER, act: async (p) => { await p.getByRole('button', { name: 'Бусад цэс' }).click(); await p.getByRole('button', { name: 'Өөрийн ажил' }).click(); await p.waitForTimeout(1200); } },
     { name: 'Банкны импорт', path: '/bank-import' },

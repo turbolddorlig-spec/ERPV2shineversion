@@ -90,7 +90,7 @@ export function PlanLine({ p, compact }: { p: ReorderPlan; compact?: boolean }) 
   );
 }
 interface Table {
-  rows: Row[]; total: number; page: number; pages: number; days: string[]; counts: { all: number; boost: number; noboost: number; new?: number; red: number; orange: number; watched: number; pageShort: number; stockout?: number; reorder?: number; ordered?: number };
+  rows: Row[]; total: number; page: number; pages: number; days: string[]; counts: { all: number; boost: number; noboost: number; new?: number; red: number; orange: number; watched: number; stockout?: number; reorder?: number; ordered?: number };
   totals: { today: number; yesterday: number }; dollars: number[]; owners: { id: string; name: string }[]; isLead: boolean; isSA: boolean;
 }
 
@@ -115,7 +115,7 @@ export function OutflowClient() {
   const [d, setD] = useState<Table | null>(null);
   const [err, setErr] = useState<string | null>(null); const [ok, setOk] = useState<string | null>(null);
   const [sel, setSel] = useState<Set<number>>(new Set());
-  const [dlg, setDlg] = useState<null | { k: 'alert'; row: Row } | { k: 'reorder'; row: Row } | { k: 'edit'; row: Row } | { k: 'profit'; id: number } | { k: 'bulk'; ids: number[] } | { k: 'pages' | 'stats' | 'work' | 'my' | 'eval' | 'config' | 'pageshort' }>(sp.get('dlg') === 'pageshort' ? { k: 'pageshort' } : null);
+  const [dlg, setDlg] = useState<null | { k: 'alert'; row: Row } | { k: 'reorder'; row: Row } | { k: 'edit'; row: Row } | { k: 'profit'; id: number } | { k: 'bulk'; ids: number[] } | { k: 'pages' | 'stats' | 'work' | 'my' | 'eval' | 'config' }>(null);
   const [menu, setMenu] = useState(false);
   const [open, setOpen] = useState<Set<number>>(new Set());
   const toggle = (id: number) => { const n = new Set(open); if (n.has(id)) n.delete(id); else n.add(id); setOpen(n); };
@@ -223,7 +223,6 @@ export function OutflowClient() {
           {d.counts.orange > 0 || tab === 'orange' ? <button type="button" data-alert-tab="orange" onClick={() => go('orange')} className={clsx(pill, tab === 'orange' ? 'border-warn bg-warn text-white' : 'border-warn/40 bg-warn-soft text-warn')}>🟠 Ашиг бага ({d.counts.orange})</button> : null}
           {d.counts.watched > 0 || tab === 'watched' ? <button type="button" onClick={() => go('watched')} className={clsx(pill, tab === 'watched' ? 'border-ink bg-ink text-surface' : 'border-line bg-surface')}>👁 Ажиглаж буй ({d.counts.watched})</button> : null}
           {(d.counts.stockout ?? 0) > 0 || tab === 'stockout' ? <button type="button" data-stockout-tab onClick={() => go('stockout')} className={clsx(pill, tab === 'stockout' ? 'border-bad bg-bad text-white' : d.counts.stockout ? 'border-bad/40 bg-bad-soft text-bad-ink' : 'border-line bg-surface')}>⛔ Үлдэгдэл дуусах ({d.counts.stockout ?? 0})</button> : null}
-          {d.counts.pageShort > 0 ? <button type="button" data-pageshort-btn onClick={() => setDlg({ k: 'pageshort' })} className={clsx(pill, 'border-bad/40 bg-bad-soft text-bad-ink')}>⚠ Гаралтаа хангаагүй пэйж ({d.counts.pageShort})</button> : null}
           {d.isSA ? <button type="button" onClick={() => { go('diamond'); setStatus('DIAMOND'); }} className={clsx(pill, tab === 'diamond' ? 'border-info bg-info text-white' : 'border-line bg-surface')}>💎 Зорилт 150%+</button> : null}
           {d.isSA && ((d.counts.reorder ?? 0) > 0 || tab === 'reorder') ? <button type="button" data-reorder-tab onClick={() => go('reorder')} className={clsx(pill, tab === 'reorder' ? 'border-warn bg-warn text-white' : 'border-warn/40 bg-warn-soft text-warn')}>🚚 Бараа татах ({d.counts.reorder ?? 0})</button> : null}
           {d.isSA && ((d.counts.ordered ?? 0) > 0 || tab === 'ordered') ? <button type="button" onClick={() => go('ordered')} className={clsx(pill, tab === 'ordered' ? 'border-ink bg-ink text-surface' : 'border-line bg-surface')}>📦 Захиалсан ({d.counts.ordered ?? 0})</button> : null}
@@ -336,7 +335,6 @@ export function OutflowClient() {
       {spendDlg !== null ? <SpendDialog day={spendDlg} onClose={() => setSpendDlg(null)} /> : null}
       {mevalDlg ? <MarketerEvalDialog onClose={() => setMevalDlg(false)} /> : null}
       {dlg?.k === 'alert' ? <AlertDialog row={dlg.row} onClose={() => setDlg(null)} post={post} /> : null}
-      {dlg?.k === 'pageshort' ? <PageShortDialog onClose={() => setDlg(null)} post={post} /> : null}
       {dlg?.k === 'reorder' ? <ReorderDialog row={dlg.row} onClose={() => setDlg(null)} post={post} /> : null}
       {dlg?.k === 'edit' ? <EditDialog row={dlg.row} lead={!!d?.isLead} owners={d?.owners ?? []} onClose={() => setDlg(null)} post={post} /> : null}
       {dlg?.k === 'bulk' ? <BulkDialog ids={dlg.ids} owners={d?.owners ?? []} onClose={() => setDlg(null)} onDone={async (m) => { setDlg(null); setSel(new Set()); setOk(m); await load(); }} /> : null}
@@ -515,37 +513,6 @@ export function ReorderDialog({ row, onClose, post, detailUrl, sub = 'зөвхө
   );
 }
 
-interface PageShort { boostDays: number; rows: { productId: number; code: string; name: string; zones: number; dollar: number; adNumber: number | null; ownerName: string | null; boostDays: number; days: [string, string]; pages: { pageId: number; name: string; d2: number; d1: number; total: number; short: boolean }[] }[] }
-/** Гаралтаа хангаагүй пэйж (#121): 5+ хоног бүүстэй бараа, пэйж бүрийн сүүлийн 2 өдрийн захиалга < $ */
-function PageShortDialog({ onClose, post }: { onClose: () => void; post: (j: Record<string, unknown>, m?: string) => Promise<unknown> }) {
-  const [d, setD] = useState<PageShort | null>(null); const [err, setErr] = useState<string | null>(null);
-  const load = useCallback(() => api<PageShort>('/api/goods-outflow?view=pageshort').then(setD).catch((e) => setErr(msg(e))), []);
-  useEffect(() => { void load(); }, [load]);
-  const mcP = useContext(MetaCtx);
-  const off = async (r: PageShort['rows'][number]) => { if (confirm(`«${r.name}»-ийн бүүстийг унтраах уу? (Бүүст = 0)`)) { await post({ action: 'boost', productId: r.productId, zones: 0 }, `«${r.name}» бүүст унтарлаа`); await load(); } };
-  return (
-    <Modal open onClose={onClose} size="xl" title="⚠ Гаралтаа хангаагүй пэйж" subtitle={`Бүүст ${d?.boostDays ?? 5}+ хоног асаалттай бараа · пэйж бүрийн сүүлийн 2 өдрийн захиалга $-оос бага бол 🔴 · пэйжийг операторын сонголтоор`} footer={<Button onClick={onClose}>Хаах</Button>}>
-      {err ? <Notice>{err}</Notice> : null}
-      {d ? (d.rows.length ? (
-        <div className="flex flex-col gap-3">
-          {d.rows.map((r) => { const bad = r.pages.filter((x) => x.short); const good = r.pages.length - bad.length; return (
-            <div key={r.productId} data-pageshort-row className="flex min-w-0 flex-col gap-2 rounded-2xl border border-line p-3">
-              <div className="flex flex-wrap items-start justify-between gap-2">
-                <div className="min-w-0 flex-1"><b className="[overflow-wrap:anywhere]">{r.name}</b><div className="[overflow-wrap:anywhere] text-[12px] text-muted">{r.code} · {r.zones} бүүст × ${r.dollar}{r.adNumber !== null ? ` · AD${r.adNumber}` : ''} · {r.boostDays} хоног{r.ownerName ? ` · ${r.ownerName}` : ''}</div></div>
-                {mcP.managed ? <Button size="sm" onClick={() => mcP.open(r.productId, r.name)}>📣 Кампанит</Button> : <Button size="sm" variant="primary" onClick={() => void off(r)}>Бүүст унтраах</Button>}
-              </div>
-              <p className="[overflow-wrap:anywhere] text-[13.5px] font-semibold text-bad-ink">{good ? `${good} пэйж хангасан, ` : ''}{bad.map((x) => `${x.name} (2 хоногт ${x.total})`).join(', ')} хангахгүй байна — шалгана уу</p>
-              <div className="overflow-x-auto"><table className="w-full min-w-[360px] text-[13px]">
-                <thead><tr className="text-[12px] text-muted"><th className="py-1 text-left">Пэйж</th><th className="px-2 text-right">{md(r.days[0])}</th><th className="px-2 text-right">{md(r.days[1])}</th><th className="px-2 text-right">2 хоног</th><th className="px-2 text-right">Босго</th></tr></thead>
-                <tbody>{r.pages.map((x) => <tr key={x.pageId} className={clsx('border-t border-line', x.short && 'bg-bad-soft text-bad-ink')}><td className="max-w-[220px] py-1 [overflow-wrap:anywhere]">{x.short ? '🔴 ' : '✅ '}{x.name}</td><td className="px-2 text-right">{x.d2}</td><td className="px-2 text-right">{x.d1}</td><td className="px-2 text-right font-bold">{x.total}</td><td className="px-2 text-right text-muted">{r.dollar}</td></tr>)}</tbody>
-              </table></div>
-            </div>); })}
-          <p className="text-[12px] text-muted">Оператор пэйжийг андуурч сонгох тохиолдол байдаг тул тоо бага зэрэг зөрж болно. Энэ нь зөвхөн анхааруулга — унтраах эсэхээ өөрөө шийднэ.</p>
-        </div>
-      ) : <p className="p-4 text-center text-muted">Гаралтаа хангаагүй пэйж алга 👍</p>) : <p className="text-muted">Ачаалж байна…</p>}
-    </Modal>
-  );
-}
 
 function AlertChip({ r, onOpen }: { r: Row; onOpen: () => void }) {
   const a = r.alertInfo;

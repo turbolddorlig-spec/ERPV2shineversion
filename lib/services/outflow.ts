@@ -247,7 +247,7 @@ export interface BoostAlert {
 let alertCache: { at: number; list: BoostAlert[] } | null = null;
 /** Кэш хүчингүй болох бүрт нэмэгдэнэ — өмнө эхэлсэн тооцоо хуучин үр дүнгээ кэшлэхгүй */
 let alertGen = 0;
-export function bustOutflowCache() { alertCache = null; alertGen++; bustReorder(); shortCache = null; shortGen++; cfgCache = null; profCache = null; }
+export function bustOutflowCache() { alertCache = null; alertGen++; bustReorder(); cfgCache = null; profCache = null; }
 /** Тест: кэшгүй (тест бүр шууд database-ээс) */
 const CACHE_MS = process.env.NODE_ENV === 'test' ? 0 : 60_000;
 
@@ -625,7 +625,7 @@ export async function outflowTable(actor: UserActor, p: TableParams) {
     all: all.length, boost: all.filter((r) => r.zones > 0).length, noboost: all.filter((r) => r.zones === 0).length, new: all.filter((r) => nbOf(r)).length,
     red: alerts.filter((a) => a.level === 'RED' && !(a.watchedUntil && a.watchedUntil.getTime() > now)).length,
     orange: alerts.filter((a) => a.level === 'ORANGE' && !(a.watchedUntil && a.watchedUntil.getTime() > now)).length,
-    watched: watchedN, pageShort: (await pageShortfall()).length, stockout: so.length,
+    watched: watchedN, stockout: so.length,
     ...(sa ? { reorder: [...ro.values()].filter((x) => NEEDS.includes(x.level)).length, ordered: [...ro.values()].filter((x) => x.order).length } : {}),
   };
   const days = Array.from({ length: 7 }, (_, i) => addDays(ubDay(), -i));
@@ -777,7 +777,7 @@ export async function writeBoost(actor: Actor, p: { id: number; code: string; na
   }, { timeout: 20_000, maxWait: 10_000 }).then((x) => {
     if (x.changed) { const r = x.row; patchRows([productId], (y) => { y.dollar = r.dollar; y.zones = r.zones; y.adNumber = r.adNumber; y.dollarTotal = r.dollarTotal; }); }
     return x;
-  }).finally(() => { alertCache = null; alertGen++; shortCache = null; shortGen++; profCache = null; }); // Аудит #152: хадгалсны ДАРАА цэвэрлэнэ; «Бараа татах» бүүстээс хамаарахгүй — хэвээр
+  }).finally(() => { alertCache = null; alertGen++; profCache = null; }); // Аудит #152: хадгалсны ДАРАА цэвэрлэнэ; «Бараа татах» бүүстээс хамаарахгүй — хэвээр
 }
 
 export async function saveNote(actor: UserActor, b: { productId?: unknown; note?: unknown }) {
@@ -1627,67 +1627,6 @@ export async function reorderDetailOf(productIdIn: unknown, scope: ReorderScope 
   const x = m.get(id);
   const info = x && scope === 'SUPPLIER' ? { ...x, level: x.sup.level, order: x.sup.order, days: x.sup.days, worstLabel: x.sup.worstLabel, variants: x.variants.map((v) => ({ ...v, level: v.supLevel, order: v.supOrder })) } : x;
   return { info: info ?? null, leadDays: cfg.leadDays, urgentDays: cfg.urgentDays, coverDays: cfg.coverDays, defaultExpected: addDays(ubDay(), cfg.leadDays), history };
-}
-
-// ───────────── Гаралтаа хангаагүй пэйж (#121) ─────────────
-/**
- * Бүүст ≥ 1, 5+ хоног тасралтгүй асаалттай бараа. Пэйж = операторын захиалгад сонгосон пэйж (сүүлийн 14 бүтэн өдөрт захиалга орсон бүх пэйж).
- * Пэйж бүрийн сүүлийн 2 бүтэн өдрийн (уржигдар + өчигдөр) захиалгын тоо < $ бол 🔴 хангаагүй. Зөвхөн анхааруулга — унтраах эсэхийг хүн шийднэ.
- */
-export const SHORT_BOOST_DAYS = 5;
-export interface PageShortRow {
-  productId: number; code: string; name: string; zones: number; dollar: number; adNumber: number | null; ownerName: string | null; boostDays: number;
-  days: [string, string];
-  pages: { pageId: number; name: string; d2: number; d1: number; total: number; short: boolean }[];
-}
-let shortCache: { at: number; list: PageShortRow[] } | null = null;
-let shortGen = 0;
-let shortInflight: { gen: number; p: Promise<PageShortRow[]> } | null = null;
-/** Аудит #152 (хурд): 60 сек кэш; зэрэг олон хүсэлт (хүснэгт бүрийн тоолол) нэг л удаа тооцоолно */
-async function pageShortfall(fresh = false): Promise<PageShortRow[]> {
-  if (!fresh && shortCache && Date.now() - shortCache.at < 60_000) return shortCache.list;
-  if (!fresh && shortInflight && shortInflight.gen === shortGen) return shortInflight.p;
-  const gen = shortGen;
-  const p = pageShortfallNow(gen);
-  if (!fresh) shortInflight = { gen, p };
-  try { return await p; } finally { if (shortInflight?.p === p) shortInflight = null; }
-}
-async function pageShortfallNow(gen: number): Promise<PageShortRow[]> {
-  const now = Date.now();
-  const today = ubDay(); const yest = addDays(today, -1); const d2 = addDays(today, -2);
-  const pms = await db.productMarketing.findMany({ where: { zones: { gte: 1 }, boostOnAt: { lte: new Date(now - SHORT_BOOST_DAYS * 24 * HOUR) } } });
-  if (!pms.length) { if (gen === shortGen) shortCache = { at: now, list: [] }; return []; }
-  const ids = pms.map((x) => x.productId);
-  const [products, rows] = await Promise.all([
-    db.product.findMany({ where: { id: { in: ids }, status: { not: 'ARCHIVED' } }, select: { id: true, code: true, name: true } }),
-    db.$queryRaw<{ productId: number; pageId: number; name: string; d2: number; d1: number }[]>`
-      SELECT l."productId", o."pageId", p.name,
-        count(DISTINCT o.id) FILTER (WHERE (o."confirmedAt" + interval '8 hours')::date = ${dateOnly(d2)}::date)::int AS d2,
-        count(DISTINCT o.id) FILTER (WHERE (o."confirmedAt" + interval '8 hours')::date = ${dateOnly(yest)}::date)::int AS d1
-      FROM "Order" o JOIN "OrderLine" l ON l."orderId" = o.id JOIN "Page" p ON p.id = o."pageId"
-      WHERE o."confirmedAt" >= ${ubDayStart(addDays(today, -14))} AND o."confirmedAt" < ${ubDayStart(today)} AND ${COUNTED} AND l."productId" IN (${Prisma.join(ids)})
-      GROUP BY 1, 2, 3`,
-  ]);
-  const pmap = new Map(products.map((p) => [p.id, p]));
-  const byP = new Map<number, typeof rows>();
-  for (const r of rows) { const a = byP.get(r.productId) ?? []; a.push(r); byP.set(r.productId, a); }
-  const list: PageShortRow[] = [];
-  for (const m of pms) {
-    const p = pmap.get(m.productId); const pg = byP.get(m.productId);
-    if (!p || !pg?.length) continue;
-    const pages = pg.map((r) => ({ pageId: r.pageId, name: r.name, d2: r.d2, d1: r.d1, total: r.d2 + r.d1, short: r.d2 + r.d1 < m.dollar }))
-      .sort((a, b) => Number(b.short) - Number(a.short) || a.total - b.total || a.name.localeCompare(b.name));
-    if (!pages.some((x) => x.short)) continue;
-    list.push({ productId: p.id, code: p.code, name: p.name, zones: m.zones, dollar: m.dollar, adNumber: m.adNumber, ownerName: m.ownerName,
-      boostDays: Math.floor((now - m.boostOnAt!.getTime()) / (24 * HOUR)), days: [d2, yest], pages });
-  }
-  list.sort((a, b) => b.pages.filter((x) => x.short).length - a.pages.filter((x) => x.short).length || a.name.localeCompare(b.name));
-  if (gen === shortGen) shortCache = { at: now, list };
-  return list;
-}
-export async function pageShortView(actor: UserActor) {
-  assertView(actor);
-  return { rows: await pageShortfall(), boostDays: SHORT_BOOST_DAYS };
 }
 
 /**

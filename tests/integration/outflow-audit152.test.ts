@@ -143,8 +143,8 @@ describe('#152 барааны гарц', () => {
   it('хурд: зэрэг 20 хүсэлт нэг л тооцоололтой, үр дүн ижил; бүүст, тэмдэглэл, хариуцагч хүснэгтэд шууд; өчигдөр унтраасан бүүстийн зорилт харагдана', async () => {
     await boostAt(1, U.ubDayStart(yest));
     for (let i = 0; i < 3; i++) await order({ daysAgo: 1 });
-    const rs = await Promise.all(Array.from({ length: 20 }, (_, i) => (i % 2 ? OF.outflowTable(sa, {}) : OF.pageShortView(sa))));
-    const tables = rs.filter((_, i) => i % 2) as Awaited<ReturnType<typeof OF.outflowTable>>[];
+    const rs = await Promise.all(Array.from({ length: 20 }, (_, i) => OF.outflowTable(sa, {})));
+    const tables = rs;
     expect(new Set(tables.map((t) => JSON.stringify(t.rows.map((r) => [r.id, r.weekTotal, r.profit?.orders])))).size).toBe(1);
     expect(tables[0]!.rows.find((r) => r.id === prod)!.profit).toMatchObject({ orders: 3, target: 5, status: 'LOSS' });
     // бүүст / тэмдэглэл / хариуцагч — дараагийн уншилтад шууд

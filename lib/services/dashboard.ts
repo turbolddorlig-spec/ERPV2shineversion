@@ -1,12 +1,12 @@
 import { Prisma } from '@prisma/client';
 import { db } from '../db';
 import { badRequest, forbidden } from '../errors';
-import { canEdit, canReviewDiscounts, canView } from '../permissions';
+import { canReviewDiscounts, canView } from '../permissions';
 import { dateOnly, isYmd, ubDay, ubDayStart, ymdOf } from '../ubdate';
 import { addDays } from './delivery/core';
 import { CANCEL_LABEL } from './orders/core';
 import { unreviewedDiscounts } from './orders/queries';
-import { alertBanner, pageShortView, reorderBanner } from './outflow';
+import { alertBanner, reorderBanner } from './outflow';
 import { reconcileAlert } from './stock/views';
 import { pendingIssueCount } from './delivery/driver';
 import { unreviewedCount } from './product-history';
@@ -140,10 +140,9 @@ export async function endOfDay(actor: UserActor) {
 export async function attention(actor: UserActor) {
   assertView(actor);
   const sa = actor.roles.includes('SUPER_ADMIN');
-  const [boost, reorder, short, rec, disc, issues, edits, overpaid, late, stale] = await Promise.all([
+  const [boost, reorder, rec, disc, issues, edits, overpaid, late, stale] = await Promise.all([
     alertBanner(actor.roles).catch(() => null),
     reorderBanner(actor.roles).catch(() => null),
-    canEdit(actor.roles, 'goods-outflow') ? pageShortView(actor).then((x) => x.rows.length).catch(() => 0) : Promise.resolve(0),
     reconcileAlert(actor.roles).catch(() => null),
     canReviewDiscounts(actor.roles) ? unreviewedDiscounts().catch(() => 0) : Promise.resolve(0),
     canView(actor.roles, 'issues') ? pendingIssueCount().catch(() => 0) : Promise.resolve(0),
@@ -157,7 +156,6 @@ export async function attention(actor: UserActor) {
   if (rec) items.push({ key: 'reconcile', tone: 'bad', icon: '⚠', label: rec.kind === 'mismatch' ? 'Үлдэгдлийн тулгалтын зөрүү' : 'Автомат тулгалт ажиллаагүй', n: rec.status?.count ?? 1, href: '/warehouse' });
   if (boost?.red) items.push({ key: 'boost-red', tone: 'bad', icon: '🔴', label: 'Алдагдалтай бүүст', n: boost.red, href: '/goods-outflow?tab=red' });
   if (boost?.orange) items.push({ key: 'boost-orange', tone: 'warn', icon: '🟠', label: 'Ашиг бага / өсөлтгүй бүүст', n: boost.orange, href: '/goods-outflow?tab=orange' });
-  if (short) items.push({ key: 'page-short', tone: 'warn', icon: '⚠', label: 'Гаралтаа хангаагүй пэйж (бараа)', n: short, href: '/goods-outflow?dlg=pageshort' });
   if (sa && reorder) {
     const u = reorder.urgent + reorder.late;
     items.push({ key: 'reorder', tone: u ? 'bad' : 'warn', icon: '🚚', label: 'Бараа татах', n: reorder.urgent + reorder.order + reorder.late, href: '/goods-outflow?tab=reorder' });
