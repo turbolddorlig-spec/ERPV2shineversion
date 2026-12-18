@@ -56,8 +56,10 @@ export interface OutflowConfig {
   againDays: number;
   /** Нийлүүлэгчийн дэлгүүрт оноосон барааг СА-ын «Бараа татах»-д харуулахгүй (#120) */
   hideSupplierReorder: boolean;
+  /** #242 (эзэн): «🆕 Шинэ бүүст» — сүүлийн бүүстээс хойш энэ хоног харагдана */
+  newBoostDays: number;
 }
-export const DEFAULT_CFG: OutflowConfig = { claimTarget: 5, claimExpireDays: 7, watchHours: 8, defaultDollar: 5, oppCost: 1200, deliveryCost: 5000, rate: 3600, costPct: 35, lowProfit: 1500, bulkMin: 5, stockDays: 1, leadDays: 15, urgentDays: 7, coverDays: 30, againDays: 14, checkHour: 18, hideSupplierReorder: true };
+export const DEFAULT_CFG: OutflowConfig = { claimTarget: 5, claimExpireDays: 7, watchHours: 8, defaultDollar: 5, oppCost: 1200, deliveryCost: 5000, rate: 3600, costPct: 35, lowProfit: 1500, bulkMin: 5, stockDays: 1, leadDays: 15, urgentDays: 7, coverDays: 30, againDays: 14, checkHour: 18, hideSupplierReorder: true, newBoostDays: 5 };
 let cfgCache: { at: number; v: OutflowConfig } | null = null;
 export async function getConfig(tx: Tx | typeof db = db): Promise<OutflowConfig> {
   if (tx === db && cfgCache && Date.now() - cfgCache.at < 30_000) return cfgCache.v;
@@ -71,7 +73,7 @@ export async function configView(actor: UserActor) {
   assertView(actor);
   const c = await getConfig();
   if (isSA(actor)) return c;
-  return { claimTarget: c.claimTarget, claimExpireDays: c.claimExpireDays, stockDays: c.stockDays };
+  return { claimTarget: c.claimTarget, claimExpireDays: c.claimExpireDays, stockDays: c.stockDays, newBoostDays: c.newBoostDays };
 }
 /** Ажлын цонхны тоо, хоног — Ахлах/Админ/СА; мөнгөн зардал, ханш, босго, цаг — зөвхөн Супер админ */
 export async function setConfig(actor: UserActor, b: Record<string, unknown>) {
@@ -81,6 +83,7 @@ export async function setConfig(actor: UserActor, b: Record<string, unknown>) {
   if (b.claimTarget !== undefined) next.claimTarget = cleanInt(b.claimTarget, '«Хийсэн» захиалгын тоо', 1, 1000);
   if (b.claimExpireDays !== undefined) next.claimExpireDays = cleanInt(b.claimExpireDays, 'Чөлөөлөх хоног', 1, 365);
   if (b.stockDays !== undefined) next.stockDays = cleanInt(b.stockDays, 'Дуусах анхааруулга (өдөр)', 1, 30);
+  if (b.newBoostDays !== undefined) next.newBoostDays = cleanInt(b.newBoostDays, '«Шинэ бүүст» хоног', 1, 30);
   if (b.hideSupplierReorder !== undefined) { assertSA(actor); next.hideSupplierReorder = b.hideSupplierReorder === true || b.hideSupplierReorder === 'true'; }
   const money = ['oppCost', 'deliveryCost', 'rate', 'costPct', 'lowProfit', 'watchHours', 'defaultDollar', 'bulkMin', 'leadDays', 'urgentDays', 'coverDays', 'againDays', 'checkHour'] as const;
   if (money.some((k) => b[k] !== undefined)) {
@@ -430,6 +433,8 @@ export interface OutflowRow {
   stock?: { total: number; available: number; driver: number };
   /** #198: бүүсттэй барааны үлдэгдэл өнөөдөр / маргааш дуусах */
   stockOut?: { level: StockOutLevel; available: number; runOutAt: string | null; dayRate: number; variants: { label: string; available: number; runOutAt: string | null }[] } | null;
+  /** #242: сүүлийн N хоногт шинээр хийсэн бүүст — сүүлийнх, хэд */
+  newBoost?: { at: Date; n: number } | null;
   alert?: AlertLevel | null; profit?: { status: ProfitStatus | null; perUnit: number | null; orders: number; target: number } | null;
   /** Мөрийн ард жижиг тэмдэг — дарахад дэлгэрэнгүй */
   alertInfo?: { level: AlertLevel; reasons: string[]; pages: { name: string; n: number }[]; watchedUntil: Date | null; watchedBy: string | null } | null;
@@ -527,6 +532,31 @@ function patchRows(ids: number[], fn: (r: OutflowRow) => void) {
   c.rows = c.rows.map((r) => { if (!set.has(r.id)) return r; const x = { ...r }; fn(x); return x; });
 }
 
+/**
+ * #242 (эзэн): «🆕 Шинэ бүүст» — сүүлийн N хоногт (УБ өдөр, өнөөдөр орно) шинээр хийсэн бүүст.
+ * Meta: тэр хугацаанд Meta дээр үүссэн, одоо Active кампанит (1 кампанит = 1 бүүст).
+ * Гараар (Meta-гүй үед): бүүстийн тоо нэмэгдсэн өөрчлөлт (BoostEvent, Meta-гийнхаас бусад).
+ */
+export async function newBoosts(days: number): Promise<Map<number, { at: Date; n: number }>> {
+  const since = ubDayStart(addDays(ubDay(), -(days - 1)));
+  const out = new Map<number, { at: Date; n: number }>();
+  const add = (pid: number, at: Date, n: number) => {
+    const x = out.get(pid);
+    if (!x) out.set(pid, { at, n }); else { x.n += n; if (at > x.at) x.at = at; }
+  };
+  const [camps, evs] = await Promise.all([
+    db.metaAdCampaign.findMany({ where: { active: true, createdTime: { gte: since }, OR: [{ productId: { not: null } }, { manualProductId: { not: null } }] }, select: { productId: true, manualProductId: true, createdTime: true } }),
+    db.$queryRaw<{ productId: number; at: Date; inc: number }[]>`
+      SELECT "productId", at, inc FROM (
+        SELECT "productId", at, "byId", zones - COALESCE(lag(zones) OVER (PARTITION BY "productId" ORDER BY at, id), 0) AS inc
+        FROM "BoostEvent" WHERE "productId" IN (SELECT DISTINCT "productId" FROM "BoostEvent" WHERE at >= ${since})) x
+      WHERE at >= ${since} AND inc > 0 AND "byId" IS NOT NULL`,
+  ]);
+  for (const c of camps) add((c.manualProductId ?? c.productId)!, c.createdTime!, 1);
+  for (const e of evs) add(e.productId, e.at, Number(e.inc));
+  return out;
+}
+
 /** Хүснэгт — серверт шүүж, эрэмбэлж, 50-аар хуудаслана */
 export async function outflowTable(actor: UserActor, p: TableParams) {
   assertView(actor);
@@ -540,6 +570,11 @@ export async function outflowTable(actor: UserActor, p: TableParams) {
   if (p.tab === 'boost') rows = rows.filter((r) => r.zones > 0);
   if (p.tab === 'noboost') rows = rows.filter((r) => r.zones === 0);
   if (p.tab === 'mine') rows = rows.filter((r) => r.ownerId === actor.id);
+  const cfg = await getConfig();
+  const nb = await newBoosts(cfg.newBoostDays);
+  // одоо бүүсттэй (унтарсан бол алга)
+  const nbOf = (r: OutflowRow) => (r.zones > 0 ? nb.get(r.id) ?? null : null);
+  if (p.tab === 'new') rows = rows.filter((r) => nbOf(r));
   if (p.zone) rows = rows.filter((r) => String(r.adNumber ?? '') === p.zone);
   if (p.owner) rows = rows.filter((r) => (p.owner === 'none' ? !r.ownerId : r.ownerId === p.owner));
   if (p.dollar) rows = rows.filter((r) => (p.dollar === 'none' ? r.zones === 0 : String(r.dollar) === p.dollar));
@@ -567,7 +602,11 @@ export async function outflowTable(actor: UserActor, p: TableParams) {
     if (/^d[0-6]$/.test(key)) return r.daily[Number(key[1])]!;
     return r.weekTotal;
   };
-  rows = [...rows].sort((a, b) => { const x = val(a), y = val(b); return (typeof x === 'string' ? x.localeCompare(y as string) : (x as number) - (y as number)) * dir || a.name.localeCompare(b.name); });
+  const nbAt = (r: OutflowRow) => nbOf(r)?.at.getTime() ?? 0;
+  rows = key === 'new' || (p.tab === 'new' && !p.sort)
+    // #242 (эзэн): шинээр бүүст хиймэгц хамгийн дээр
+    ? [...rows].sort((a, b) => nbAt(b) - nbAt(a) || a.name.localeCompare(b.name))
+    : [...rows].sort((a, b) => { const x = val(a), y = val(b); return (typeof x === 'string' ? x.localeCompare(y as string) : (x as number) - (y as number)) * dir || a.name.localeCompare(b.name); });
   const total = rows.length;
   const page = Math.max(1, Math.min(Number(p.page) || 1, Math.max(1, Math.ceil(total / PAGE))));
   const slice = rows.slice((page - 1) * PAGE, page * PAGE).map((r) => ({ ...r }));
@@ -575,6 +614,7 @@ export async function outflowTable(actor: UserActor, p: TableParams) {
   for (const r of slice) {
     const s = stock.get(r.id); r.stock = { total: s?.total ?? 0, available: s?.available ?? 0, driver: s?.driver ?? 0 };
     const sx = soMap.get(r.id); r.stockOut = sx ? { level: sx.level, available: sx.available, runOutAt: sx.runOutAt, dayRate: sx.dayRate, variants: sx.variants } : null;
+    r.newBoost = nbOf(r);
     const a = alertMap.get(r.id); r.alert = a && !(a.watchedUntil && a.watchedUntil.getTime() > now) ? a.level : null;
     r.alertInfo = a ? { level: a.level, reasons: a.reasons, pages: a.pages, watchedUntil: a.watchedUntil && a.watchedUntil.getTime() > now ? a.watchedUntil : null, watchedBy: a.watchedBy } : null;
     if (sa) { const pr = prof.get(r.id); r.profit = pr ? { status: pr.status, perUnit: pr.perUnit, orders: pr.orders, target: pr.target } : null; r.reorder = ro.get(r.id) ?? null; }
@@ -582,7 +622,7 @@ export async function outflowTable(actor: UserActor, p: TableParams) {
   const all = await allRows();
   const watchedN = alerts.filter((a) => a.watchedUntil && a.watchedUntil.getTime() > now).length;
   const counts = {
-    all: all.length, boost: all.filter((r) => r.zones > 0).length, noboost: all.filter((r) => r.zones === 0).length,
+    all: all.length, boost: all.filter((r) => r.zones > 0).length, noboost: all.filter((r) => r.zones === 0).length, new: all.filter((r) => nbOf(r)).length,
     red: alerts.filter((a) => a.level === 'RED' && !(a.watchedUntil && a.watchedUntil.getTime() > now)).length,
     orange: alerts.filter((a) => a.level === 'ORANGE' && !(a.watchedUntil && a.watchedUntil.getTime() > now)).length,
     watched: watchedN, pageShort: (await pageShortfall()).length, stockout: so.length,
@@ -595,7 +635,7 @@ export async function outflowTable(actor: UserActor, p: TableParams) {
     totals: { today: all.reduce((s, r) => s + r.daily[0]!, 0), yesterday: all.reduce((s, r) => s + r.daily[1]!, 0) },
     dollars: [...new Set(all.filter((r) => r.zones > 0).map((r) => r.dollar))].sort((a, b) => a - b),
     owners: await marketers(),
-    isLead: isLead(actor), isSA: sa,
+    isLead: isLead(actor), isSA: sa, newBoostDays: cfg.newBoostDays,
   };
 }
 

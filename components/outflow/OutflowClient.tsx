@@ -53,7 +53,7 @@ const STATUS: Record<Status, { icon: string; label: string; cls: string }> = {
 interface Row {
   id: number; code: string; name: string; price: number | null; imageKey?: string | null; dollar: number; zones: number; adNumber: number | null; dollarTotal?: number | null; ownerId: string | null; ownerName: string | null;
   doneAt: string | null; doneByName: string | null; note: string; daily: number[]; weekTotal: number; avg: number; phones: number[]; phoneWeek: number; variantCount: number; bulk: { n: number; qty: number }[];
-  stock?: { total: number; available: number; driver: number }; alert?: 'RED' | 'ORANGE' | null; profit?: { status: Status | null; perUnit: number | null; orders: number; target: number } | null;
+  stock?: { total: number; available: number; driver: number }; newBoost?: { at: string; n: number } | null; alert?: 'RED' | 'ORANGE' | null; profit?: { status: Status | null; perUnit: number | null; orders: number; target: number } | null;
   alertInfo?: { level: 'RED' | 'ORANGE'; reasons: string[]; pages: { name: string; n: number }[]; watchedUntil: string | null; watchedBy: string | null } | null;
   reorder?: Reorder | null;
   stockOut?: StockOut | null;
@@ -90,7 +90,7 @@ export function PlanLine({ p, compact }: { p: ReorderPlan; compact?: boolean }) 
   );
 }
 interface Table {
-  rows: Row[]; total: number; page: number; pages: number; days: string[]; counts: { all: number; boost: number; noboost: number; red: number; orange: number; watched: number; pageShort: number; stockout?: number; reorder?: number; ordered?: number };
+  rows: Row[]; total: number; page: number; pages: number; days: string[]; counts: { all: number; boost: number; noboost: number; new?: number; red: number; orange: number; watched: number; pageShort: number; stockout?: number; reorder?: number; ordered?: number };
   totals: { today: number; yesterday: number }; dollars: number[]; owners: { id: string; name: string }[]; isLead: boolean; isSA: boolean;
 }
 
@@ -140,7 +140,8 @@ export function OutflowClient() {
   const post = async (json: Record<string, unknown>, m?: string) => {
     try { const r = await api<Record<string, unknown>>('/api/goods-outflow', { method: 'POST', json }); if (m) setOk(m); setErr(null); await load(); return r; } catch (e) { setErr(msg(e)); setOk(null); return null; }
   };
-  const go = (t: string) => { setTab(t); setPage(1); setSel(new Set()); if (t !== 'diamond') setStatus(''); };
+  // #242: «🆕 Шинэ бүүст» — хамгийн шинэ нь дээр (өөр таб руу шилжихэд 7 хоногийн эрэмбэ)
+  const go = (t: string) => { setTab(t); setPage(1); setSel(new Set()); if (t !== 'diamond') setStatus(''); if (t === 'new') { setSort('new'); setDir('desc'); } else if (sort === 'new') setSort('week'); };
   const sortBy = (k: string) => { if (sort === k) setDir(dir === 'desc' ? 'asc' : 'desc'); else { setSort(k); setDir(k === 'name' ? 'asc' : 'desc'); } setPage(1); };
   const th = (k: string, l: string, extra = '') => (
     <th className={clsx('cursor-pointer select-none whitespace-nowrap px-2 py-2 text-right', extra)} onClick={() => sortBy(k)}>{l}{sort === k ? (dir === 'desc' ? ' ↓' : ' ↑') : ''}</th>
@@ -230,7 +231,7 @@ export function OutflowClient() {
       ) : null}
       <div className="flex flex-wrap items-center gap-2">
         <div className="flex gap-1 overflow-x-auto rounded-xl bg-surface2 p-1">
-          {([['all', `Бүгд${d ? ` (${d.counts.all})` : ''}`], ['boost', `Бүүстэй${d ? ` (${d.counts.boost})` : ''}`], ['noboost', `Бүүстгүй${d ? ` (${d.counts.noboost})` : ''}`], ['mine', 'Миний бараа']] as const).map(([k, l]) => (
+          {([['all', `Бүгд${d ? ` (${d.counts.all})` : ''}`], ['boost', `Бүүстэй${d ? ` (${d.counts.boost})` : ''}`], ['new', `🆕 Шинэ бүүст${d ? ` (${d.counts.new ?? 0})` : ''}`], ['noboost', `Бүүстгүй${d ? ` (${d.counts.noboost})` : ''}`], ['mine', 'Миний бараа']] as const).map(([k, l]) => (
             <button key={k} type="button" onClick={() => go(k)} className={clsx('shrink-0 rounded-lg px-3 py-1.5 text-[13px] font-semibold', tab === k ? 'bg-surface text-ink shadow-sm' : 'text-muted')}>{l}</button>
           ))}
         </div>
@@ -273,6 +274,7 @@ export function OutflowClient() {
                         <div className="min-w-0">
                           <div title={r.name} className="line-clamp-2 [overflow-wrap:anywhere] font-semibold">{r.name}</div>
                           <div className="[overflow-wrap:anywhere] text-[11.5px] text-muted">{r.code}{r.price !== null ? ` · ${money(r.price)}` : ''}{r.doneAt ? ` · ✓ ${r.doneByName ?? ''}` : ''}</div>
+                          <NewBoostTag nb={r.newBoost} />
                           {r.stockOut ? <StockOutChip s={r.stockOut} /> : null}
                         </div>
                       </div>
@@ -302,7 +304,7 @@ export function OutflowClient() {
             {d.rows.map((r) => (
               <div key={r.id} className={clsx('flex min-w-0 flex-col gap-2 rounded-2xl border border-line bg-surface p-3', r.alert === 'RED' && 'border-l-4 border-l-bad', r.alert === 'ORANGE' && 'border-l-4 border-l-warn')}>
                 <div className="flex items-start justify-between gap-2">
-                  <div className="flex min-w-0 items-start gap-2"><Thumb src={r.imageKey ? `/media/${r.imageKey}-sm.webp` : null} alt={r.name} size={44} zoom={r.code} /><div className="min-w-0"><b className="[overflow-wrap:anywhere]">{r.name}</b><div className="[overflow-wrap:anywhere] text-[12px] text-muted">{r.code} · {r.ownerName ?? 'хариуцагчгүй'}{r.doneAt ? ' · ✓' : ''}</div>{r.stockOut ? <StockOutChip s={r.stockOut} /> : null}</div></div>
+                  <div className="flex min-w-0 items-start gap-2"><Thumb src={r.imageKey ? `/media/${r.imageKey}-sm.webp` : null} alt={r.name} size={44} zoom={r.code} /><div className="min-w-0"><b className="[overflow-wrap:anywhere]">{r.name}</b><div className="[overflow-wrap:anywhere] text-[12px] text-muted">{r.code} · {r.ownerName ?? 'хариуцагчгүй'}{r.doneAt ? ' · ✓' : ''}</div><NewBoostTag nb={r.newBoost} />{r.stockOut ? <StockOutChip s={r.stockOut} /> : null}</div></div>
                   <div className="shrink-0 text-right"><b className="text-[18px]">{r.weekTotal}</b><div className="text-[11px] text-muted">7 хоног · ⌀{r.avg}</div></div>
                 </div>
                 <div className="grid grid-cols-7 gap-1 text-center text-[12px]">
@@ -1238,13 +1240,20 @@ function HistoryTab() {
   );
 }
 
+/** #242: «🆕 12/18 +2» — сүүлийн N хоногт шинээр хийсэн бүүст (УБ өдөр) */
+function NewBoostTag({ nb }: { nb?: { at: string; n: number } | null }) {
+  if (!nb) return null;
+  const day = new Date(new Date(nb.at).getTime() + 8 * 3600_000).toISOString().slice(5, 10).replace('-', '/');
+  return <span data-new-boost className="mt-0.5 inline-block rounded-md bg-ok-soft px-1.5 py-0.5 text-[11px] font-extrabold text-ok-ink tabular-nums" title="Шинээр хийсэн бүүст (Active кампанит)">🆕 {day} +{nb.n}</span>;
+}
+
 function ConfigDialog({ sa, onClose, onDone }: { sa: boolean; onClose: () => void; onDone: () => void }) {
   const [v, setV] = useState<Record<string, string> | null>(null); const [err, setErr] = useState<string | null>(null);
   useEffect(() => { api<Record<string, number>>('/api/goods-outflow?view=config').then((c) => setV(Object.fromEntries(Object.entries(c).map(([k, x]) => [k, String(x)])))).catch((e) => setErr(msg(e))); }, []);
   const f = (k: string, l: string) => <label key={k} className="flex flex-col gap-1 text-[12.5px] font-semibold text-muted">{l}<input value={v?.[k] ?? ''} inputMode="numeric" onChange={(e) => setV({ ...v!, [k]: digits(e.target.value) })} className={clsx(inputCls, 'text-right')} /></label>;
   const save = async () => {
     try {
-      const keys = ['claimTarget', 'claimExpireDays', 'stockDays', ...(sa ? ['oppCost', 'deliveryCost', 'rate', 'costPct', 'watchHours', 'defaultDollar', 'bulkMin', 'leadDays', 'urgentDays', 'coverDays', 'againDays', 'checkHour'] : [])];
+      const keys = ['claimTarget', 'claimExpireDays', 'stockDays', 'newBoostDays', ...(sa ? ['oppCost', 'deliveryCost', 'rate', 'costPct', 'watchHours', 'defaultDollar', 'bulkMin', 'leadDays', 'urgentDays', 'coverDays', 'againDays', 'checkHour'] : [])];
       await api('/api/goods-outflow', { method: 'POST', json: { action: 'config', ...Object.fromEntries(keys.map((k) => [k, Number(v?.[k])])), ...(sa ? { hideSupplierReorder: v?.hideSupplierReorder !== 'false' } : {}) } }); onDone();
     } catch (e) { setErr(msg(e)); }
   };
@@ -1254,7 +1263,7 @@ function ConfigDialog({ sa, onClose, onDone }: { sa: boolean; onClose: () => voi
       {v ? (
         <div className="flex flex-col gap-3">
           <b className="text-[14px]">Ажлын цонх</b>
-          <div className="grid grid-cols-2 gap-3">{f('claimTarget', '«Хийсэн» болох захиалга')}{f('claimExpireDays', 'Чөлөөлөх хоног')}{f('stockDays', '🟠 Бараа дуусах анхааруулга (өдрийн гарц үлдэхэд)')}</div>
+          <div className="grid grid-cols-2 gap-3">{f('claimTarget', '«Хийсэн» болох захиалга')}{f('claimExpireDays', 'Чөлөөлөх хоног')}{f('stockDays', '🟠 Бараа дуусах анхааруулга (өдрийн гарц үлдэхэд)')}{f('newBoostDays', '🆕 «Шинэ бүүст» харагдах хоног (анх 5)')}</div>
           {sa ? (<>
             <b className="text-[14px]">Бүүстийн ашиг (зөвхөн Супер админ)</b>
             <div className="grid grid-cols-2 gap-3">{f('oppCost', 'Опп цалин (₮/захиалга)')}{f('deliveryCost', 'Хүргэлтийн цалин (₮/захиалга)')}{f('rate', 'Долларын ханш (₮)')}{f('defaultDollar', 'Анхдагч $ (бүүст)')}{f('costPct', 'Өртөг оруулаагүй бол үнийн %')}{f('bulkMin', '📦 Бөөний захиалга (ширхэгээс)')}{f('watchHours', 'Ажиглах цаг (асаасан цагаас)')}{f('checkHour', '🕕 Өдрийн дундах шалгалт эхлэх цаг (0–23, анх 18)')}</div>

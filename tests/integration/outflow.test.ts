@@ -707,3 +707,37 @@ describe('#206 зогсоосон бараа — нөөц / бараа тата�
     expect(await OF.reorderBanner(['SUPER_ADMIN'])).toBeNull();
   });
 });
+
+describe('#242 «🆕 Шинэ бүүст» шүүлтүүр', () => {
+  it('сүүлийн N хоногт шинээр хийсэн бүүст (Meta: Active кампанит; гараар: нэмэгдсэн тоо), шинэ нь дээр, унтарвал алга, хоног тохиргоонд', async () => {
+    const mkP = async (code: string) => (await P.createProduct(sa, { code, name: code, price: 1000 })).id;
+    const p2 = await mkP('NB-OLD'); const p3 = await mkP('NB-META'); const p4 = await mkP('NB-OFF');
+    // prod: одоо гараар 0 → 2 (n=2)
+    await OF.saveBoost(mk, { productId: prod, zones: 2 });
+    // p2: 7 хоногийн өмнө асаасан → шинэ биш
+    await OF.saveBoost(mk, { productId: p2, zones: 1 });
+    await db.boostEvent.updateMany({ where: { productId: p2 }, data: { at: new Date(Date.now() - 7 * 86_400_000) } });
+    // p3: Meta — 2 хоногийн өмнө үүссэн Active кампанит; p4: өнөөдөр үүсээд унтарсан
+    const two = new Date(Date.now() - 2 * 86_400_000);
+    await db.productMarketing.upsert({ where: { productId: p3 }, create: { productId: p3, zones: 1 }, update: { zones: 1 } });
+    await db.productMarketing.upsert({ where: { productId: p4 }, create: { productId: p4, zones: 1 }, update: { zones: 1 } });
+    await db.metaAdCampaign.createMany({ data: [
+      { id: 'c242a', accountId: 'act_1', adNumber: 1, name: 'NB-META', status: 'ACTIVE', active: true, productId: p3, createdTime: two },
+      { id: 'c242b', accountId: 'act_1', adNumber: 1, name: 'NB-OFF', status: 'PAUSED', active: false, productId: p4, createdTime: new Date() },
+    ] });
+    OF.bustTable();
+    const t = await OF.outflowTable(mk, { tab: 'new' });
+    expect(t.rows.map((r) => [r.code, r.newBoost?.n])).toEqual([['B1', 2], ['NB-META', 1]]);
+    expect(t.counts.new).toBe(2);
+    expect(t.newBoostDays).toBe(5);
+    // бусад табд эрэмбэ хэвээр, тэмдэг харагдана
+    expect((await OF.outflowTable(mk, { tab: 'boost', sort: 'week' })).rows.find((r) => r.code === 'NB-META')?.newBoost?.n).toBe(1);
+    // унтарвал алга
+    await OF.saveBoost(mk, { productId: prod, zones: 0 }); OF.bustTable();
+    expect((await OF.outflowTable(mk, { tab: 'new' })).rows.map((r) => r.code)).toEqual(['NB-META']);
+    // хоног = 1 → 2 хоногийн өмнөх алга
+    await OF.setConfig(lead, { newBoostDays: 1 }); OF.bustTable();
+    expect((await OF.outflowTable(mk, { tab: 'new' })).total).toBe(0);
+    await expect(OF.setConfig(lead, { newBoostDays: 0 })).rejects.toThrow();
+  });
+});
