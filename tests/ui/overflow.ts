@@ -181,8 +181,6 @@ async function main() {
     { name: 'Барааны гарц: статистик', path: '/goods-outflow', act: async (p) => { await p.getByRole('button', { name: 'Бусад цэс' }).click(); await p.getByRole('button', { name: 'Статистик' }).click(); await p.waitForTimeout(1000); } },
     // #229 Бараа татах самбар: урт нэртэй карт, картын цонх, маркетингийн «Бүх бараа»
     { name: 'Бараа татах самбар', path: '/board', act: async (p) => { await p.waitForSelector('[data-board-column], [data-column-add]'); await p.waitForTimeout(800); } },
-    // #237: «💤 Бүүстгүй бараа» (хамгийн ард), Татах баганын «Нуусан» таб (нуусан бараа байвал)
-    { name: 'Бараа татах самбар: бүүстгүй бараа', path: '/board', act: async (p) => { await p.waitForSelector('[data-unboosted-column] [data-reorder-item]'); await p.evaluate(() => { const el = document.querySelector('[data-board]'); if (el) el.scrollLeft = el.scrollWidth; }); await p.waitForTimeout(600); } },
     { name: 'Бараа татах самбар: карт', path: '/board', act: async (p) => { await p.waitForSelector('[data-board-card]'); await p.locator('[data-board-card]').first().click(); await p.waitForSelector('[data-card-fields]'); await p.waitForTimeout(500); } },
     { name: 'Бараа татах самбар: ⧉ Copy', path: '/board', act: async (p) => { await p.waitForSelector('[data-card-copy]'); await p.locator('[data-card-copy]').first().click(); await p.waitForSelector('[data-copy-dialog]'); await p.waitForTimeout(400); } },
     { name: 'Бараа татах самбар: Бүх бараа (маркетинг)', path: '/board', as: '80000140', act: async (p) => { await p.waitForSelector('[data-board-all]'); await p.waitForTimeout(800); } },

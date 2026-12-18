@@ -1,6 +1,6 @@
 import type { NextRequest } from 'next/server';
 import { errorResponse, json, requireApiUser } from '@/lib/http';
-import { cancelReorder, markReordered, reorderBoard, reorderDetail, setReorderHidden, unboostedProducts } from '@/lib/services/outflow';
+import { cancelReorder, markReordered, reorderBoard, reorderDetail, setReorderHidden } from '@/lib/services/outflow';
 
 export const dynamic = 'force-dynamic';
 
@@ -10,8 +10,6 @@ export async function GET(req: NextRequest) {
     const ctx = await requireApiUser(req, { page: 'reorder' });
     const sp = req.nextUrl.searchParams;
     if (sp.get('view') === 'detail') return json(await reorderDetail(ctx.actor, sp.get('id')));
-    // #237: самбарын «💤 Бүүстгүй бараа» багана
-    if (sp.get('view') === 'unboosted') return json(await unboostedProducts(ctx.actor, { q: sp.get('q') ?? undefined, page: Number(sp.get('page')) || 1 }));
     return json(await reorderBoard(ctx.actor, { tab: sp.get('tab') ?? undefined, q: sp.get('q') ?? undefined, page: Number(sp.get('page')) || 1, board: sp.get('board') === '1' }));
   } catch (e) { return errorResponse(e); }
 }

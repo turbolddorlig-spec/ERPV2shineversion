@@ -1736,53 +1736,6 @@ export async function setReorderHidden(actor: UserActor, b: { id?: unknown; hidd
   return { ok: true, hidden };
 }
 
-/**
- * #237 (эзэн): самбарын хамгийн ард «💤 Бүүстгүй бараа» — идэвхтэй, одоо бүүст 0 бараа, үлдэгдэл ихээс бага.
- * Үлдэгдэл = агуулахын нийт − нөөцлөгдсөн (productStockTotals-тай адил). Зөвхөн уншина.
- */
-export async function unboostedProducts(actor: UserActor, p: { q?: string; page?: number }) {
-  assertReorder(actor);
-  const q = String(p.q ?? '').trim().slice(0, 100);
-  const like = `%${q.replace(/[\\%_]/g, (c) => `\\${c}`)}%`;
-  const size = 50; const page = Math.max(1, Math.floor(Number(p.page) || 1));
-  const filter = q ? Prisma.sql`AND (p.name ILIKE ${like} OR p.code ILIKE ${like})` : Prisma.empty;
-  const base = Prisma.sql`FROM "Product" p
-    WHERE p.status = 'ACTIVE' AND NOT EXISTS (SELECT 1 FROM "ProductMarketing" pm WHERE pm."productId" = p.id AND pm.zones > 0) ${filter}`;
-  const [cnt, rows] = await Promise.all([
-    db.$queryRaw<{ n: number }[]>`SELECT count(*)::int AS n ${base}`,
-    db.$queryRaw<{ id: number; code: string; name: string; available: number }[]>`
-      WITH x AS (SELECT p.id, p.code, p.name ${base}),
-      s AS (
-        SELECT v."productId", sum(b.qty)::int AS q FROM "StockBalance" b JOIN "StockLocation" l ON l.id = b."locationId" JOIN "ProductVariant" v ON v.id = b."variantId"
-        WHERE l.kind = 'WAREHOUSE' AND v."productId" IN (SELECT id FROM x) GROUP BY 1),
-      r AS (
-        SELECT v."productId", sum(r.qty)::int AS q FROM "StockReservation" r JOIN "ProductVariant" v ON v.id = r."variantId"
-        WHERE v."productId" IN (SELECT id FROM x) GROUP BY 1)
-      SELECT x.id, x.code, x.name, (COALESCE(s.q, 0) - COALESCE(r.q, 0))::int AS available
-      FROM x LEFT JOIN s ON s."productId" = x.id LEFT JOIN r ON r."productId" = x.id
-      ORDER BY 4 DESC, x.id DESC LIMIT ${size} OFFSET ${(page - 1) * size}`,
-  ]);
-  const ids = rows.map((r) => r.id);
-  const [imgs, m] = await Promise.all([
-    ids.length ? db.productImage.findMany({ where: { productId: { in: ids }, isMain: true }, select: { productId: true, fileKey: true } }) : Promise.resolve([]),
-    computeReorder(),
-  ]);
-  const im = new Map(imgs.map((x) => [x.productId, x.fileKey]));
-  const { mediaUrl } = await import('../storage');
-  const total = cnt[0]?.n ?? 0;
-  return {
-    page, total, pages: Math.max(1, Math.ceil(total / size)),
-    rows: rows.map((r) => {
-      const x = m.get(r.id);
-      const f = im.get(r.id);
-      return {
-        id: r.id, code: r.code, name: r.name, thumb: f ? mediaUrl(f, 'sm') : null,
-        level: x?.level ?? 'OK', available: r.available, pace: x?.pace ?? 0, days: x?.days ?? null, worstLabel: null, order: x?.order ?? null, suggestQty: x?.suggestQty ?? 0, nextOrderDay: null,
-      };
-    }),
-  };
-}
-
 /** #229d: самбарын карт дээрх товч нөөц (бараа тус бүр) — кэшлэгдсэн тооцоог уншина, үлдэгдэлд хүрэхгүй */
 export interface StockBrief { available: number; pace: number; days: number | null; level: ReorderLevel; order: { qty: number; expectedDay: string } | null; suggestQty: number }
 export async function stockBrief(productIds: number[]): Promise<Map<number, StockBrief>> {

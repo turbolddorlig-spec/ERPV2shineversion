@@ -135,7 +135,7 @@ describe('бараа татах — нөөц хоног (#119, зөвхөн СА
     await OF.cancelReorder(pur, oid);
     await expect(OF.markReordered(mk, { productId: prod, qty: 1 })).rejects.toThrow();
   });
-  it('#237 самбар: Татах баганаас бараа нуух/буцаах (бүгдэд), «Бүүстгүй бараа» (үлдэгдэл ихээс бага), баганыг СА нуух', async () => {
+  it('#237 самбар: Татах баганаас бараа нуух/буцаах (бүгдэд), баганыг СА нуух', async () => {
     for (let d = 1; d <= 3; d++) for (let i = 0; i < 10; i++) await order({ daysAgo: d });
     await reserve(350);
     await OF.computeReorder(true);
@@ -156,21 +156,6 @@ describe('бараа татах — нөөц хоног (#119, зөвхөн СА
     expect(await ids(pur, 'need')).toContain(prod);
     expect(await db.auditLog.count({ where: { action: 'reorder.unhidden' } })).toBe(1);
     await expect(OF.setReorderHidden(mk, { id: prod, hidden: true })).rejects.toThrow();
-
-    // Бүүстгүй: идэвхтэй, бүүст 0; үлдэгдэл (боломжтой) ихээс бага; хайлт
-    const p2 = (await P.createProduct(sa, { code: 'NB-2', name: 'Бүүстгүй их', price: 1000 })).variants[0]!.id;
-    const p3 = await P.createProduct(sa, { code: 'NB-3', name: 'Зогсоосон', price: 1000 });
-    await db.product.update({ where: { id: p3.id }, data: { status: 'DISCONTINUED' } });
-    const whId = (await db.warehouse.findFirstOrThrow()).id;
-    await D.createReceipt(sa, { warehouseId: whId, lines: [{ variantId: p2, qty: 900 }], idemKey: randomUUID() });
-    let ub = await OF.unboostedProducts(pur, {});
-    expect(ub.rows.map((r) => [r.code, r.available])).toEqual([['NB-2', 900], ['B1', 120]]);
-    await OF.saveBoost(mk, { productId: prod, zones: 2 });
-    ub = await OF.unboostedProducts(pur, {});
-    expect(ub.rows.map((r) => r.code)).toEqual(['NB-2']);
-    expect((await OF.unboostedProducts(pur, { q: 'b1' })).total).toBe(0);
-    expect((await OF.unboostedProducts(pur, { q: 'nb-' })).total).toBe(1);
-    await expect(OF.unboostedProducts(mk, {})).rejects.toThrow();
 
     // Татах баганыг нуух — зөвхөн СА, бүх хүнд
     const B = await import('@/lib/services/board');
