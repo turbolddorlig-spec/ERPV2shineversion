@@ -746,3 +746,26 @@ describe('#242 «🆕 Шинэ бүүст» шүүлтүүр', () => {
     expect(m.get('NB4-RE')).toBe(1);
   });
 });
+
+describe('#245 «🔻 Тоондоо хүрээгүй» шүүлтүүр', () => {
+  it('өнөөдрийн гарц (бөөнгүй) нийт $-оос бага бүүстэй бараа (0 орно); хүрсэн, бүүстгүй нь орохгүй', () => {
+    const base = { dollar: 15, dollarTotal: null, bulk: [{ n: 0, qty: 0 }] };
+    expect(OF.shortNow({ ...base, zones: 1, daily: [14] })).toBe(true);
+    expect(OF.shortNow({ ...base, zones: 1, daily: [0] })).toBe(true);
+    expect(OF.shortNow({ ...base, zones: 1, daily: [15] })).toBe(false);
+    expect(OF.shortNow({ ...base, zones: 2, daily: [20] })).toBe(true);           // 2 × 15 = 30
+    expect(OF.shortNow({ ...base, zones: 2, dollarTotal: 19, daily: [20] })).toBe(false); // Meta нийт $19
+    expect(OF.shortNow({ ...base, zones: 1, daily: [20], bulk: [{ n: 1, qty: 10 }] })).toBe(true); // бөөний 10 хасагдана
+    expect(OF.shortNow({ ...base, zones: 0, daily: [0] })).toBe(false);
+  });
+  it('хүснэгтийн таб ба тоо', async () => {
+    await OF.saveBoost(mk, { productId: prod, zones: 1, dollar: 5 });
+    OF.bustTable();
+    const t = await OF.outflowTable(mk, { tab: 'short' });
+    expect(t.rows.map((r) => r.id)).toContain(prod);
+    expect(t.counts.short).toBe(t.total);
+    for (let i = 0; i < 5; i++) await order({ daysAgo: 0, hour: 0 });
+    OF.bustTable();
+    expect((await OF.outflowTable(mk, { tab: 'short' })).rows.map((r) => r.id)).not.toContain(prod);
+  });
+});

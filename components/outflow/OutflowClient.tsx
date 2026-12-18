@@ -90,7 +90,7 @@ export function PlanLine({ p, compact }: { p: ReorderPlan; compact?: boolean }) 
   );
 }
 interface Table {
-  rows: Row[]; total: number; page: number; pages: number; days: string[]; counts: { all: number; boost: number; noboost: number; new?: number; red: number; orange: number; watched: number; stockout?: number; reorder?: number; ordered?: number };
+  rows: Row[]; total: number; page: number; pages: number; days: string[]; counts: { all: number; boost: number; noboost: number; new?: number; short?: number; red: number; orange: number; watched: number; stockout?: number; reorder?: number; ordered?: number };
   totals: { today: number; yesterday: number }; dollars: number[]; owners: { id: string; name: string }[]; isLead: boolean; isSA: boolean;
 }
 
@@ -230,7 +230,7 @@ export function OutflowClient() {
       ) : null}
       <div className="flex flex-wrap items-center gap-2">
         <div className="flex gap-1 overflow-x-auto rounded-xl bg-surface2 p-1">
-          {([['all', `Бүгд${d ? ` (${d.counts.all})` : ''}`], ['boost', `Бүүстэй${d ? ` (${d.counts.boost})` : ''}`], ['new', `🆕 Шинэ бүүст${d ? ` (${d.counts.new ?? 0})` : ''}`], ['noboost', `Бүүстгүй${d ? ` (${d.counts.noboost})` : ''}`], ['mine', 'Миний бараа']] as const).map(([k, l]) => (
+          {([['all', `Бүгд${d ? ` (${d.counts.all})` : ''}`], ['boost', `Бүүстэй${d ? ` (${d.counts.boost})` : ''}`], ['new', `🆕 Шинэ бүүст${d ? ` (${d.counts.new ?? 0})` : ''}`], ['noboost', `Бүүстгүй${d ? ` (${d.counts.noboost})` : ''}`], ['mine', 'Миний бараа'], ['short', `🔻 Тоондоо хүрээгүй${d ? ` (${d.counts.short ?? 0})` : ''}`]] as const).map(([k, l]) => (
             <button key={k} type="button" onClick={() => go(k)} className={clsx('shrink-0 rounded-lg px-3 py-1.5 text-[13px] font-semibold', tab === k ? 'bg-surface text-ink shadow-sm' : 'text-muted')}>{l}</button>
           ))}
         </div>

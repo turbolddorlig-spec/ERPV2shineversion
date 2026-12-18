@@ -558,6 +558,16 @@ export async function newBoosts(days: number): Promise<Map<number, { at: Date; n
   return out;
 }
 
+/**
+ * #245 (эзэн): «🔻 Тоондоо хүрээгүй» — одоо бүүстэй, өнөөдрийн гарц (бөөнийг хасч) нийт $-оос бага (0 орно).
+ * Хүснэгтийн улаан / саарал нүдний дүрэмтэй яг ижил (cellCls).
+ */
+export function shortNow(r: Pick<OutflowRow, 'zones' | 'dollar' | 'dollarTotal' | 'daily' | 'bulk'>): boolean {
+  if (r.zones <= 0) return false;
+  const target = r.dollarTotal ?? r.zones * (r.dollar || 5);
+  return (r.daily[0] ?? 0) - (r.bulk[0]?.qty ?? 0) < target;
+}
+
 /** Хүснэгт — серверт шүүж, эрэмбэлж, 50-аар хуудаслана */
 export async function outflowTable(actor: UserActor, p: TableParams) {
   assertView(actor);
@@ -576,6 +586,7 @@ export async function outflowTable(actor: UserActor, p: TableParams) {
   // одоо бүүсттэй (унтарсан бол алга)
   const nbOf = (r: OutflowRow) => (r.zones > 0 ? nb.get(r.id) ?? null : null);
   if (p.tab === 'new') rows = rows.filter((r) => nbOf(r));
+  if (p.tab === 'short') rows = rows.filter(shortNow);
   if (p.zone) rows = rows.filter((r) => String(r.adNumber ?? '') === p.zone);
   if (p.owner) rows = rows.filter((r) => (p.owner === 'none' ? !r.ownerId : r.ownerId === p.owner));
   if (p.dollar) rows = rows.filter((r) => (p.dollar === 'none' ? r.zones === 0 : String(r.dollar) === p.dollar));
@@ -623,7 +634,7 @@ export async function outflowTable(actor: UserActor, p: TableParams) {
   const all = await allRows();
   const watchedN = alerts.filter((a) => a.watchedUntil && a.watchedUntil.getTime() > now).length;
   const counts = {
-    all: all.length, boost: all.filter((r) => r.zones > 0).length, noboost: all.filter((r) => r.zones === 0).length, new: all.filter((r) => nbOf(r)).length,
+    all: all.length, boost: all.filter((r) => r.zones > 0).length, noboost: all.filter((r) => r.zones === 0).length, new: all.filter((r) => nbOf(r)).length, short: all.filter(shortNow).length,
     red: alerts.filter((a) => a.level === 'RED' && !(a.watchedUntil && a.watchedUntil.getTime() > now)).length,
     orange: alerts.filter((a) => a.level === 'ORANGE' && !(a.watchedUntil && a.watchedUntil.getTime() > now)).length,
     watched: watchedN, stockout: so.length,
