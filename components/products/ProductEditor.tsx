@@ -53,6 +53,8 @@ export function ProductEditor({ product: initial, perms }: { product: Product | 
   const [cost, setCost] = useState(initial?.costPrice != null ? String(initial.costPrice) : '');
   const [delivery, setDelivery] = useState(initial?.deliveryIncluded ?? true);
   const [colors, setColors] = useState<string[]>(initial?.colors ?? []);
+  /** #246: шууд нэр зассан өнгө / хэмжээ — одоогийн нэр → барааны хадгалсан (анхны) нэр */
+  const [ren, setRen] = useState<{ color: Record<string, string>; size: Record<string, string> }>({ color: {}, size: {} });
   const [sizes, setSizes] = useState<string[]>(initial?.sizes ?? []);
   const [vPatch, setVPatch] = useState<Record<number, { priceOverride?: string; isActive?: boolean }>>({});
 
@@ -94,7 +96,7 @@ export function ProductEditor({ product: initial, perms }: { product: Product | 
     setProduct(p); setCode(p.code); setName(p.name); setDescription(p.description ?? ''); setLinks(p.links?.length ? p.links : ['']);
     setCategoryId(p.category ? String(p.category.id) : ''); setSeasonId(p.season ? String(p.season.id) : '');
     setPrice(String(p.price)); setCost(p.costPrice != null ? String(p.costPrice) : ''); setDelivery(p.deliveryIncluded ?? true);
-    setColors(p.colors); setSizes(p.sizes); setVPatch({}); setHistoryKey((k) => k + 1);
+    setColors(p.colors); setSizes(p.sizes); setRen({ color: {}, size: {} }); setVPatch({}); setHistoryKey((k) => k + 1);
   }
 
   // Хадгалахаас өмнө ямар хувилбар үүсэх/идэвхгүй болохыг урьдчилан харуулна
@@ -104,12 +106,35 @@ export function ProductEditor({ product: initial, perms }: { product: Product | 
     const wanted = cs.flatMap((c) => ss.map((s) => ({ color: c, size: s })));
     const existing = product?.variants ?? [];
     const rows = wanted.map((w) => {
-      const v = existing.find((e) => key(e.color, e.size) === key(w.color, w.size));
+      const v = existing.find((e) => key(e.color, e.size) === key(ren.color[w.color] ?? w.color, ren.size[w.size] ?? w.size));
       return { ...w, variant: v ?? null, isNew: !v };
     });
-    const removed = existing.filter((e) => !wanted.some((w) => key(w.color, w.size) === key(e.color, e.size)) && e.isActive);
+    const removed = existing.filter((e) => !wanted.some((w) => key(ren.color[w.color] ?? w.color, ren.size[w.size] ?? w.size) === key(e.color, e.size)) && e.isActive);
     return { rows, removed };
-  }, [colors, sizes, product]);
+  }, [colors, sizes, product, ren]);
+
+  // #246: renames — барааны хадгалсан нэрээс өөр (том / жижиг үсгээс бусад) болсон, одоо ч жагсаалтад байгаа
+  const renames = useMemo(() => {
+    const out: { axis: 'color' | 'size'; from: string; to: string }[] = [];
+    for (const [axis, list] of [['color', colors], ['size', sizes]] as const) {
+      for (const [to, from] of Object.entries(ren[axis])) if (list.includes(to) && from.toLowerCase() !== to.toLowerCase()) out.push({ axis, from, to });
+    }
+    return out;
+  }, [ren, colors, sizes]);
+  function renameChip(axis: 'color' | 'size', from: string, to: string) {
+    const orig = ren[axis][from] ?? from;
+    const known = (axis === 'color' ? product?.colors : product?.sizes) ?? [];
+    setRen((r) => {
+      const m = { ...r[axis] }; delete m[from];
+      if (known.some((x) => x.toLowerCase() === orig.toLowerCase())) m[to] = orig;
+      return { ...r, [axis]: m };
+    });
+    (axis === 'color' ? setColors : setSizes)((list) => list.map((x) => (x === from ? to : x)));
+  }
+  function setAxis(axis: 'color' | 'size', next: string[]) {
+    (axis === 'color' ? setColors : setSizes)(next);
+    setRen((r) => ({ ...r, [axis]: Object.fromEntries(Object.entries(r[axis]).filter(([k]) => next.includes(k))) }));
+  }
 
   const changes = useMemo(() => {
     if (!product) return null;
@@ -134,8 +159,9 @@ export function ProductEditor({ product: initial, perms }: { product: Product | 
       return out;
     }).filter((o) => Object.keys(o).length > 1);
     if (vs.length) c.variants = vs;
+    if (renames.length) c.renames = renames;
     return c;
-  }, [product, code, name, description, links, categoryId, seasonId, price, cost, delivery, colors, sizes, vPatch, perms.cost]);
+  }, [product, code, name, description, links, categoryId, seasonId, price, cost, delivery, colors, sizes, vPatch, perms.cost, renames]);
   const dirty = isNew ? true : !!changes && Object.keys(changes).length > 0;
 
   async function create() {
@@ -279,7 +305,8 @@ export function ProductEditor({ product: initial, perms }: { product: Product | 
       {changes && ('seasonId' in changes) ? <li>Улирал</li> : null}
       {changes && ('description' in changes) ? <li>Тайлбар</li> : null}
       {changes && ('links' in changes) ? <li>🔗 Линк</li> : null}
-      {changes && ('colors' in changes || 'sizes' in changes) ? <li>Өнгө / хэмжээ</li> : null}
+      {renames.map((r) => <li key={`${r.axis}${r.from}`} className="[overflow-wrap:anywhere]"><strong>Нэр солих ({r.axis === 'color' ? 'өнгө' : 'хэмжээ'}): {r.from} → {r.to}</strong> — үлдэгдэл, захиалга шинэ нэр рүү шилжинэ</li>)}
+      {changes && ('colors' in changes || 'sizes' in changes) && (!renames.length || colors.length !== (product?.colors.length ?? 0) || sizes.length !== (product?.sizes.length ?? 0)) ? <li>Өнгө / хэмжээ</li> : null}
       {changes && ('variants' in changes) ? <li>Хувилбарын үнэ / идэвх</li> : null}
     </ul>
   ) : null;
@@ -362,8 +389,8 @@ export function ProductEditor({ product: initial, perms }: { product: Product | 
               <p className="text-[13px] text-muted">Ганц өнгө, ганц хэмжээтэй бол (жишээ: Улаан, 38см) энгийн бараа хэвээр — жагсаалт, захиалгад нэг мөр болж харагдана. Олон өнгө эсвэл олон хэмжээтэй бол хувилбар бүр тусдаа үнэ, үлдэгдэлтэй.</p>
             </div>
             <div className="grid gap-4 sm:grid-cols-2">
-              <ChipsInput id="p-colors" label="Өнгө" values={colors} onChange={setColors} placeholder="Хар, Цагаан…" disabled={ro} />
-              <ChipsInput id="p-sizes" label="Хэмжээ" values={sizes} onChange={setSizes} placeholder="37, 38, 39…" disabled={ro} />
+              <ChipsInput id="p-colors" label="Өнгө" values={colors} onChange={(v) => setAxis('color', v)} placeholder="Хар, Цагаан…" disabled={ro} onRename={isNew ? undefined : (f, t) => renameChip('color', f, t)} />
+              <ChipsInput id="p-sizes" label="Хэмжээ" values={sizes} onChange={(v) => setAxis('size', v)} placeholder="37, 38, 39…" disabled={ro} onRename={isNew ? undefined : (f, t) => renameChip('size', f, t)} />
             </div>
             <div className="overflow-x-auto rounded-xl border border-line">
               <table className="w-full min-w-[520px] border-collapse text-[13.5px]">

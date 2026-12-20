@@ -283,6 +283,17 @@ describe('аудит Б11, Б12: үлдэгдэлтэй бараа / хувил�
     const r2 = await P.updateProduct(adm, p.id, { colors: ['Хар өнгө'] }, { reason: R, version: r.product.version });
     expect(r2.product.variants.find((x) => x.color === 'Цагаан')?.isActive).toBe(false);
   });
+  it('#246: өнгөний нэрийг шууд засах — 2 өнгийг нэг дор, үлдэгдэл, код, байрлал хэвээр', async () => {
+    const adm = await actor(['ADMIN']);
+    const p = await P.createProduct(adm, { code: 'NR246', name: 'Сав', price: 11000, colors: ['Шаргал бор', 'Цайвар ягаан', 'Хүрэн бор'] });
+    for (const v of p.variants) await stockFor(v.id, 3);
+    const r = await P.updateProduct(adm, p.id, { name: 'Сав шинэ', colors: ['Шаргал', 'Цайвар ягаан', 'Хүрэн'], renames: [{ axis: 'color', from: 'Шаргал бор', to: 'Шаргал' }, { axis: 'color', from: 'Хүрэн бор', to: 'Хүрэн' }] }, { reason: R, version: p.version });
+    expect(r.product.name).toBe('Сав шинэ');
+    expect(r.product.variants.map((v) => [v.id, v.color, v.code, v.isActive])).toEqual([
+      [p.variants[0]!.id, 'Шаргал', 'NR246-ШАРГАЛ', true], [p.variants[1]!.id, 'Цайвар ягаан', 'NR246-ЦАЙВАР_ЯГААН', true], [p.variants[2]!.id, 'Хүрэн', 'NR246-ХҮРЭН', true]]);
+    const bal = await db.stockBalance.groupBy({ by: ['variantId'], where: { variantId: { in: p.variants.map((v) => v.id) } }, _sum: { qty: true } });
+    expect(bal.map((b) => b._sum.qty)).toEqual([3, 3, 3]);
+  });
 });
 
 describe('хайлт (Модуль 3-т)', () => {
