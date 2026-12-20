@@ -4,7 +4,7 @@ import { writeAudit } from '../audit';
 import { badRequest, conflict, forbidden, notFound } from '../errors';
 import { canChangeProductCode, canChangeProductStatus, canEdit, canSearchProducts, canSeeCost, canView } from '../permissions';
 import { productStockTotals } from './stock/views';
-import { availableFor } from './orders/core';
+import { availableFor, STATUS_LABEL as ORDER_STATUS_LABEL } from './orders/core';
 import { mediaUrl } from '../storage';
 import {
   cleanAxis, cleanProductCode, comboKey, combos, reasonProblem, suggestNextCode, variantCode, variantLabel, type Combo,
@@ -504,7 +504,8 @@ export async function updateProduct(actor: UserActor, id: number, input: UpdateI
     const busy = new Set([...bal.map((x) => x.variantId), ...res.map((x) => x.variantId), ...open.map((x) => x.variantId)]);
     const blocked = list.filter((v) => busy.has(v.id));
     if (blocked.length) {
-      throw conflict(`${blocked.map((v) => `«${variantLabel(v)}»${qty.get(v.id) ? ` (${qty.get(v.id)} ширхэг)` : ''}`).join(', ')} — үлдэгдэл, нөөц эсвэл нээлттэй захиалгатай тул хасах / унтраахгүй. Эхлээд зарж / зарлагадаж дуусгана уу. Нэрийг нь зассан бол «Нэр солих»-оор хадгална уу (үлдэгдэл шинэ нэр рүү шилжинэ).`, 'variant_has_stock');
+      const h = await holders(c, blocked); // #249: хаана, ямар захиалга
+      throw conflict(`${blocked.map((v) => `«${variantLabel(v)}»${qty.get(v.id) ? ` (${qty.get(v.id)} ширхэг)` : ''}`).join(', ')} — үлдэгдэл, нөөц эсвэл нээлттэй захиалгатай тул хасах / унтраахгүй.${h.stockText ? ` Үлдэгдэл: ${h.stockText}.` : ''}${h.orderText ? ` ${h.orderText}.` : ''} Эхлээд зарж / зарлагадаж дуусгана уу. Нэрийг нь зассан бол «Нэр солих»-оор хадгална уу (үлдэгдэл шинэ нэр рүү шилжинэ).`, 'variant_has_stock');
     }
   };
   if (deactivated.length) await busyVariants(db, deactivated);
@@ -568,6 +569,35 @@ export async function updateProduct(actor: UserActor, id: number, input: UpdateI
   }
 }
 
+const OPEN_ORDER_FILTER: Prisma.EnumOrderStatusFilter = { in: ['NEW', 'PENDING_PAYMENT', 'ASSIGNED', 'OUT_FOR_DELIVERY'] };
+const LOC_KIND: Record<string, string> = { WAREHOUSE: '', DRIVER: ' (жолооч)', STAFF: ' (ажилтны зээл)', TRANSIT: ' (замд)' };
+/**
+ * #249 (эзэн): архивлах / өнгө хасах үед — үлдэгдэл хаана (газар, өнгө, ширхэг), ямар нээлттэй захиалга (дугаар, төлөв) байгааг нэрлэнэ.
+ */
+async function holders(c: Prisma.TransactionClient | typeof db, variants: { id: number; color: string; size: string }[]) {
+  const ids = variants.map((v) => v.id);
+  const label = (vid: number) => { const v = variants.find((x) => x.id === vid); return v && (v.color || v.size) ? `${variantLabel(v)} ` : ''; };
+  const [bal, lines] = await Promise.all([
+    c.stockBalance.findMany({ where: { variantId: { in: ids }, qty: { gt: 0 } }, select: { variantId: true, qty: true, location: { select: { id: true, name: true, kind: true } } }, orderBy: [{ locationId: 'asc' }, { variantId: 'asc' }] }),
+    c.orderLine.findMany({ where: { variantId: { in: ids }, order: { status: OPEN_ORDER_FILTER } }, select: { order: { select: { id: true, number: true, status: true, createdAt: true } } } }),
+  ]);
+  const stockQty = bal.reduce((t, b) => t + b.qty, 0);
+  const byLoc = new Map<number, { name: string; items: string[] }>();
+  for (const b of bal) {
+    const x = byLoc.get(b.location.id) ?? { name: `${b.location.name}${LOC_KIND[b.location.kind] ?? ''}`, items: [] };
+    x.items.push(`${label(b.variantId)}${b.qty}ш`); byLoc.set(b.location.id, x);
+  }
+  const stockText = [...byLoc.values()].map((x) => `${x.name} — ${x.items.join(', ')}`).join('; ');
+  const orders = [...new Map(lines.map((l) => [l.order.id, l.order])).values()].sort((a, b) => a.createdAt.getTime() - b.createdAt.getTime());
+  const orderText = orders.length ? `Захиалга: ${orders.slice(0, 10).map((o) => `№${o.number} (${ORDER_STATUS_LABEL[o.status]})`).join(', ')}${orders.length > 10 ? ` +${orders.length - 10}` : ''}` : '';
+  return { stockQty, stockText, orderCount: orders.length, orderText };
+}
+async function assertArchivable(c: Prisma.TransactionClient | typeof db, variants: { id: number; color: string; size: string }[]) {
+  const h = await holders(c, variants);
+  if (h.stockQty > 0) throw conflict(`Энэ бараа ${h.stockQty} ширхэг үлдэгдэлтэй: ${h.stockText}.${h.orderText ? ` ${h.orderText}.` : ''} Эхлээд зарж / зарлагадаж дуусгаад архивлана уу`, 'has_stock');
+  if (h.orderCount) throw conflict(`Энэ барааны ${h.orderCount} нээлттэй захиалга байна. ${h.orderText}. Дуусгасны дараа архивлана уу`, 'has_orders');
+}
+
 // ───────────────────────── төлөв ─────────────────────────
 
 export async function setProductStatus(actor: UserActor, id: number, input: { status: unknown; reason: unknown; version: unknown }) {
@@ -583,25 +613,14 @@ export async function setProductStatus(actor: UserActor, id: number, input: { st
   if (p.status === status) return serializeProduct(p, actor.roles);
   // Аудит Б11 (эзний шийдвэр): үлдэгдэлтэй (агуулах, жолооч, ажилтан, замд) эсвэл нээлттэй захиалгатай барааг архивлахгүй
   if (status === 'ARCHIVED') {
-    const ids = p.variants.map((v) => v.id);
-    const [bal, open] = await Promise.all([
-      db.stockBalance.aggregate({ where: { variantId: { in: ids }, qty: { gt: 0 } }, _sum: { qty: true } }),
-      db.orderLine.count({ where: { variantId: { in: ids }, order: { status: { in: ['NEW', 'PENDING_PAYMENT', 'ASSIGNED', 'OUT_FOR_DELIVERY'] } } } }),
-    ]);
-    if ((bal._sum.qty ?? 0) > 0) throw conflict(`Энэ бараа ${bal._sum.qty} ширхэг үлдэгдэлтэй — эхлээд зарж / зарлагадаж дуусгаад архивлана уу`, 'has_stock');
-    if (open) throw conflict(`Энэ барааны ${open} нээлттэй захиалга байна — дуусгасны дараа архивлана уу`, 'has_orders');
+    await assertArchivable(db, p.variants);
   }
   const updated = await db.$transaction(async (tx) => {
     if (status === 'ARCHIVED') {
       // Аудит #143: орлого / захиалгатай зэрэг ирвэл — хувилбарын түгжээ аваад гүйлгээ дотор дахин шалгана
       const ids = p.variants.map((v) => v.id).sort((a, b) => a - b);
       for (const vid of ids) await tx.$executeRaw`SELECT pg_advisory_xact_lock(2::int4, ${vid}::int4)`;
-      const [bal, open] = await Promise.all([
-        tx.stockBalance.aggregate({ where: { variantId: { in: ids }, qty: { gt: 0 } }, _sum: { qty: true } }),
-        tx.orderLine.count({ where: { variantId: { in: ids }, order: { status: { in: ['NEW', 'PENDING_PAYMENT', 'ASSIGNED', 'OUT_FOR_DELIVERY'] } } } }),
-      ]);
-      if ((bal._sum.qty ?? 0) > 0) throw conflict(`Энэ бараа ${bal._sum.qty} ширхэг үлдэгдэлтэй — эхлээд зарж / зарлагадаж дуусгаад архивлана уу`, 'has_stock');
-      if (open) throw conflict(`Энэ барааны ${open} нээлттэй захиалга байна — дуусгасны дараа архивлана уу`, 'has_orders');
+      await assertArchivable(tx, p.variants);
     }
     const ok = await tx.product.updateMany({ where: { id, version }, data: { version: { increment: 1 }, status, statusNote: reason, updatedById: actor.id } });
     if (ok.count === 0) throw conflict('Энэ барааг өөр хүн дөнгөж сая засчихсан байна. Хуудсаа дахин ачаална уу.', 'stale');

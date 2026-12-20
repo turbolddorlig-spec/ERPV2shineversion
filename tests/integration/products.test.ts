@@ -224,9 +224,26 @@ describe('аудит Б11, Б12: үлдэгдэлтэй бараа / хувил�
     await stockFor(p.variants[0]!.id, 5);
     await err(P.setProductStatus(adm, p.id, { status: 'ARCHIVED', reason: R, version: p.version }), 409, 'has_stock');
     await err(P.setProductStatus(adm, p.id, { status: 'ARCHIVED', reason: R, version: undefined }), 400, 'version_required');
+    // #249: хаана байгааг нэрлэнэ
+    await expect(P.setProductStatus(adm, p.id, { status: 'ARCHIVED', reason: R, version: p.version })).rejects.toThrow(/5 ширхэг үлдэгдэлтэй: Агуулах \d+ — 5ш\./);
     await P.setProductStatus(adm, p.id, { status: 'DISCONTINUED', reason: R, version: p.version }); // зогсоох болно
     const q = await P.createProduct(adm, { code: 'AR2', name: 'Үлдэгдэлгүй', price: 10000 });
     expect((await P.setProductStatus(adm, q.id, { status: 'ARCHIVED', reason: R, version: q.version })).status).toBe('ARCHIVED');
+  });
+  it('#249: нээлттэй захиалгатай бол захиалгын дугаар, төлөвийг нэрлэнэ; өнгөтэй бол өнгөөр', async () => {
+    const sa = await actor(['SUPER_ADMIN']); const op = await actor(['OPERATOR']);
+    const A = await import('@/lib/services/orders/admin'); const O = await import('@/lib/services/orders/orders'); const U = await import('@/lib/ubdate');
+    const p = await P.createProduct(sa, { code: 'AR249', name: 'Захиалгатай', price: 10000, colors: ['Улаан', 'Хар'] });
+    const red = p.variants.find((v) => v.color === 'Улаан')!;
+    await stockFor(red.id, 3);
+    const page = (await A.savePage(sa, { name: 'p249' })).id;
+    const { order } = await O.createOrder(op, { phone: '99249001', province: 'Улаанбаатар', district: 'Баянзүрх', khoroo: 13, addressDetail: 'Тест 1-р байр',
+      pageId: page, lines: [{ variantId: red.id, qty: 1 }], idemKey: `o249-${seq}-aaaaaaaaaaaa`, deliveryDate: U.ubDay(new Date(), 1) });
+    const e = await P.setProductStatus(sa, p.id, { status: 'ARCHIVED', reason: R, version: p.version }).catch((x: Error) => x);
+    expect(String((e as Error).message)).toMatch(new RegExp(`3 ширхэг үлдэгдэлтэй: Агуулах \\d+ — Улаан 3ш\\. Захиалга: №${order.number} \\(Шинэ\\)\\.`));
+    // өнгө хасах үед ч
+    const e2 = await P.updateProduct(sa, p.id, { colors: ['Хар'] }, { reason: R, version: p.version }).catch((x: Error) => x);
+    expect(String((e2 as Error).message)).toMatch(new RegExp(`Үлдэгдэл: Агуулах \\d+ — Улаан 3ш\\. Захиалга: №${order.number}`));
   });
   it('#187 олноор архивлах: зөвхөн зогсоосон, үлдэгдэлгүй; «АРХИВ» үгтэй; бусдыг алгасна; түүхэнд бичигдэнэ', async () => {
     const adm = await actor(['ADMIN']); const mk = await actor(['MARKETING']);
