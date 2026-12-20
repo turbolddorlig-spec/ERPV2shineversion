@@ -2,7 +2,7 @@
 import clsx from 'clsx';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  DndContext, DragOverlay, KeyboardSensor, PointerSensor, TouchSensor, closestCenter, closestCorners, useDraggable, useSensor, useSensors,
+  DndContext, DragOverlay, KeyboardSensor, MouseSensor, TouchSensor, closestCenter, closestCorners, useDraggable, useSensor, useSensors,
   type CollisionDetection, type DragEndEvent, type DragOverEvent, type DragStartEvent,
 } from '@dnd-kit/core';
 import { SortableContext, arrayMove, horizontalListSortingStrategy, sortableKeyboardCoordinates, useSortable, verticalListSortingStrategy } from '@dnd-kit/sortable';
@@ -128,7 +128,7 @@ function BoardView({ boardId }: { boardId: number }) {
   }, [d, open, archive]);
 
   const sensors = useSensors(
-    useSensor(PointerSensor, { activationConstraint: { distance: 6 } }),
+    useSensor(MouseSensor, { activationConstraint: { distance: 6 } }), // #247: хулгана, хуруу тусдаа (PointerSensor утсан дээр TouchSensor-той зөрчилдөж автомат гүйлгээ ажилладаггүй)
     useSensor(TouchSensor, { activationConstraint: { delay: 250, tolerance: 6 } }),
     useSensor(KeyboardSensor, { coordinateGetter: sortableKeyboardCoordinates }),
   );
@@ -342,7 +342,7 @@ function CardItem({ card, edit, price, onOpen, onCopy }: { card: CardSummary; ed
   const s = useSortable({ id: kid(card.id), data: { type: 'card' }, disabled: !edit });
   return (
     <div ref={s.setNodeRef} style={{ transform: CSS.Translate.toString(s.transform), transition: s.transition }} {...s.attributes} {...s.listeners}
-      onClick={() => { if (Date.now() - lastDrag > 250) onOpen(); }} data-board-card={card.id} className={clsx('cursor-pointer touch-manipulation', s.isDragging && 'opacity-30')}>
+      onClick={() => { if (Date.now() - lastDrag > 250) onOpen(); }} data-board-card={card.id} className={clsx('cursor-pointer touch-manipulation select-none [-webkit-touch-callout:none]', s.isDragging && 'opacity-30')}>
       <CardFace card={card} price={price} onCopy={onCopy} />
     </div>
   );
@@ -624,7 +624,7 @@ function ReorderItem({ row, again, onOpen, onAdd, onHide, onUnhide }: {
   const dr = useDraggable({ id: `r${row.id}`, data: { type: 'reorder', row } });
   return (
     <div ref={dr.setNodeRef} {...dr.attributes} {...dr.listeners} data-reorder-item={row.id}
-      onClick={() => { if (Date.now() - lastDrag > 250) onOpen(); }} className={clsx('relative cursor-pointer touch-manipulation', dr.isDragging && 'opacity-30')}>
+      onClick={() => { if (Date.now() - lastDrag > 250) onOpen(); }} className={clsx('relative cursor-pointer touch-manipulation select-none [-webkit-touch-callout:none]', dr.isDragging && 'opacity-30')}>
       <ReorderItemFace row={row} again={again} padTop={!!onHide} />
       {onHide ? (
         <button type="button" title="Татах баганаас нуух (бүх хүнд)" aria-label={`${row.name} — нуух`} data-reorder-hide {...stop}
