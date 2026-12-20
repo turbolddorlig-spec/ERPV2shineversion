@@ -23,6 +23,7 @@ import { staleGoodsAlert } from '@/lib/services/accounting/debts';
 import { jobsAlert } from '@/lib/jobs';
 import { backupAlert } from '@/lib/services/backup-status';
 import { shortageSkipAlert } from '@/lib/services/accounting/debts';
+import { ipAlertBanner } from '@/lib/services/ip-watch';
 
 export const dynamic = 'force-dynamic';
 
@@ -31,7 +32,7 @@ export default async function AppLayout({ children }: { children: React.ReactNod
   // Шалгаагүй барааны засварын тоо — шалгах эрхтэй хүнд цэс дээр харагдана
   const actor = { id: user.id, name: user.name, roles: user.roles };
   // Агуулахын «Өнөөдрийн ажил»-ын тоо (дүүргэх, ирэх шилжүүлэг, зээлийн хүсэлт, батлах тооллого)
-  const [pending, whWork, discounts, recAlert, issues, boost, reorder, unassigned, jobs, skip, backup, staleHo, paidCancel, staleGoods, smsFail, stockOut, unmatchedBank, idleOps, refundReq, border, supNotes] = await Promise.all([
+  const [pending, whWork, discounts, recAlert, issues, boost, reorder, unassigned, jobs, skip, backup, staleHo, paidCancel, staleGoods, smsFail, stockOut, unmatchedBank, idleOps, refundReq, border, supNotes, ipAlert] = await Promise.all([
     unreviewedCount(actor).catch(() => 0),
     warehouseBadge(actor).catch(() => 0),
     // Супер админд: шалгаагүй үнийн хөнгөлөлт / хүргэлтийн өөрчлөлт (#43 2)
@@ -71,6 +72,8 @@ export default async function AppLayout({ children }: { children: React.ReactNod
     borderAlert(user.roles).catch(() => null),
     // #215: нийлүүлэгчид бичсэн мэдэгдэл
     myNotices({ id: user.id, roles: user.roles }).catch(() => null),
+    // #248: өөр газраас нэвтэрсэн ажилтан (СА)
+    ipAlertBanner(user.roles).catch(() => null),
   ]);
   const brand = await getBrand();
   const nav: NavItem[] = visiblePages(user.roles).map((p) => ({
@@ -80,7 +83,7 @@ export default async function AppLayout({ children }: { children: React.ReactNod
   }));
   return (
     <AppShell user={{ name: user.name, roleLabels: user.roles.map((r) => ROLE_LABEL[r]) }} nav={nav} brand={{ name: brand.name, dot: brand.dot, logo: logoUrl(brand) }}
-      jobsAlert={jobs} shortageSkip={skip} backupAlert={backup} boostAlert={boost} stockOutAlert={stockOut} unmatchedBankAlert={unmatchedBank} refundAlert={refundReq} borderAlert={border} supplierNotices={supNotes?.map((x) => ({ id: x.id, text: x.text, read: x.read, createdAt: x.createdAt.toISOString() })) ?? null} idleAlert={idleOps?.map((x) => ({ name: x.name, inWindow: x.inWindow, windowMin: x.windowMin })) ?? null} reorderAlert={reorder} assignAlert={unassigned} handoverAlert={staleHo} paidCancelAlert={paidCancel} staleGoodsAlert={staleGoods} smsAlert={smsFail} reorderHref={user.roles.includes('SUPPLIER') ? '/supplier' : user.roles.includes('PURCHASER') && !user.roles.includes('SUPER_ADMIN') ? '/board' : '/goods-outflow?tab=reorder'}
+      jobsAlert={jobs} shortageSkip={skip} backupAlert={backup} boostAlert={boost} stockOutAlert={stockOut} unmatchedBankAlert={unmatchedBank} refundAlert={refundReq} borderAlert={border} supplierNotices={supNotes?.map((x) => ({ id: x.id, text: x.text, read: x.read, createdAt: x.createdAt.toISOString() })) ?? null} idleAlert={idleOps?.map((x) => ({ name: x.name, inWindow: x.inWindow, windowMin: x.windowMin })) ?? null} reorderAlert={reorder} assignAlert={unassigned} handoverAlert={staleHo} paidCancelAlert={paidCancel} staleGoodsAlert={staleGoods} smsAlert={smsFail} ipAlert={ipAlert} reorderHref={user.roles.includes('SUPPLIER') ? '/supplier' : user.roles.includes('PURCHASER') && !user.roles.includes('SUPER_ADMIN') ? '/board' : '/goods-outflow?tab=reorder'}
       alert={recAlert ? { kind: recAlert.kind, count: recAlert.status?.count ?? 0, at: recAlert.status?.at ?? null, since: recAlert.status?.since ?? null } : null}>
       {children}
     </AppShell>

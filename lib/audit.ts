@@ -33,6 +33,8 @@ export const getDiscountTick = () => discountTick;
 
 export const AUDIT_LABEL: Record<string, string> = {
   'auth.login': 'Нэвтэрсэн',
+  'security.ip_ack': '«Өөр газраас нэвтэрсэн» — Мэдлээ',
+  'settings.ip_watch': '«Өөр газраас нэвтэрсэн» тохиргоо',
   'stock.issue_reviewed': 'Зарлага хянасан',
   'legacy.import': 'Хуучин ERP-ээс туршилтын оруулалт',
   'meta.retry': 'Meta алдаатай эвентийг дахин илгээсэн',

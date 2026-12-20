@@ -1893,3 +1893,20 @@ model ReorderHidden {
   hiddenById   String?  @db.Uuid
   hiddenByName String?
 }
+
+/// #248: «🌐 Өөр газраас нэвтэрсэн» — хэн ямар IP-аас аль өдөр (УБ) ажилласан (хүн / IP / өдөрт нэг мөр)
+model UserIpDay {
+  id        Int       @id @default(autoincrement())
+  userId    String    @db.Uuid
+  ip        String
+  day       DateTime  @db.Date
+  firstAt   DateTime  @default(now())
+  userAgent String?
+  /// Супер админ «✓ Мэдлээ» дарсан
+  ackAt     DateTime?
+  ackById   String?   @db.Uuid
+
+  @@unique([userId, ip, day])
+  @@index([day])
+  @@index([ip, day])
+}

@@ -61,9 +61,9 @@ export function OfficeAccess() {
           {!f.ips.length ? <li className="px-3 py-3 text-center text-[13px] text-muted">IP бүртгээгүй — ажил дээрээ байхдаа «Одоогийн IP-г нэмэх» дарна уу</li> : null}
         </ul>
         <div className="mt-2 flex flex-wrap gap-2">
-          {d.currentIp && !onList ? <Button size="sm" variant="dark" onClick={() => addIp(d.currentIp!, 'Ажлын байр')}>Одоогийн IP-г нэмэх ({d.currentIp})</Button> : null}
-          <input value={newIp.ip} onChange={(e) => setNewIp({ ...newIp, ip: e.target.value })} placeholder="IP (жишээ 202.21.100.5)" className="h-9 w-[180px] rounded-[10px] border border-line bg-surface px-2 text-[13.5px]" aria-label="IP хаяг" />
-          <input value={newIp.label} onChange={(e) => setNewIp({ ...newIp, label: e.target.value })} placeholder="Тайлбар (Оффис 2 давхар)" maxLength={60} className="h-9 w-[180px] rounded-[10px] border border-line bg-surface px-2 text-[13.5px]" aria-label="Тайлбар" />
+          {d.currentIp && !onList ? <Button size="sm" variant="dark" className="max-w-full [overflow-wrap:anywhere]" onClick={() => addIp(d.currentIp!, 'Ажлын байр')}>Одоогийн IP-г нэмэх ({d.currentIp})</Button> : null}
+          <input value={newIp.ip} onChange={(e) => setNewIp({ ...newIp, ip: e.target.value })} placeholder="IP (жишээ 202.21.100.5)" className="h-9 w-[180px] min-w-[140px] max-w-full flex-1 rounded-[10px] border border-line bg-surface px-2 text-[13.5px]" aria-label="IP хаяг" />
+          <input value={newIp.label} onChange={(e) => setNewIp({ ...newIp, label: e.target.value })} placeholder="Тайлбар (Оффис 2 давхар)" maxLength={60} className="h-9 w-[180px] min-w-[140px] max-w-full flex-1 rounded-[10px] border border-line bg-surface px-2 text-[13.5px]" aria-label="Тайлбар" />
           <Button size="sm" onClick={() => addIp(newIp.ip, newIp.label)}>Нэмэх</Button>
         </div>
       </div>

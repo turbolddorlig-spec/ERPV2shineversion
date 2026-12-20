@@ -1,4 +1,5 @@
 import { NextResponse, type NextRequest } from 'next/server';
+import { trackIp } from './services/ip-watch';
 import { AppError, forbidden, unauthorized } from './errors';
 import { resolveSession, SESSION_COOKIE, type SessionUser } from './session';
 import { accessTo, type PageKey } from './permissions';
@@ -51,6 +52,7 @@ export async function requireApiUser(
   if (req.method !== 'GET' && req.method !== 'HEAD') assertSameOrigin(req);
   const r = await resolveSession(req.cookies.get(SESSION_COOKIE)?.value);
   if (!r) throw unauthorized();
+  void trackIp(r.user, clientIp(req), req.headers.get('user-agent')); // #248: өөр газраас ажилласныг мэдэгдэх (эрхгүй хуудас ч)
   if (r.user.mustChangePassword && !opts.allowMustChange) throw new AppError(403, 'Эхлээд нууц үгээ солино уу', 'must_change_password');
   if (!opts.allowOutsideOffice) {
     const office = await officeBlock(r.user.roles, clientIp(req));

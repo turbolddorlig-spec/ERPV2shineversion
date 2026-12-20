@@ -85,7 +85,7 @@ export function SettingsClient() {
           {d.pages.map((p) => <PageRow key={p.id} p={p} busy={busy === `p${p.id}`} onSave={(json) => post(`p${p.id}`, { kind: 'page', id: p.id, ...json }, 'Пэйж хадгаллаа')} />)}
         </ul>
         <div className="flex gap-2">
-          <input aria-label="Шинэ пэйжийн нэр" value={newPage} onChange={(e) => setNewPage(e.target.value)} placeholder="Шинэ пэйжийн нэр" className="h-11 flex-1 rounded-xl border border-line bg-surface px-3.5 outline-none focus:border-accent" />
+          <input aria-label="Шинэ пэйжийн нэр" value={newPage} onChange={(e) => setNewPage(e.target.value)} placeholder="Шинэ пэйжийн нэр" className="h-11 min-w-0 flex-1 rounded-xl border border-line bg-surface px-3.5 outline-none focus:border-accent" />
           <Button variant="dark" loading={busy === 'newpage'} disabled={newPage.trim().length < 2} onClick={async () => { if (await post('newpage', { kind: 'page', name: newPage, sortOrder: d.pages.length }, 'Пэйж нэмлээ')) setNewPage(''); }}>Нэмэх</Button>
         </div>
       </section>
