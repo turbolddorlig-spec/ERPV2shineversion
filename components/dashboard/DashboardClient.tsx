@@ -23,6 +23,7 @@ interface Summary {
   hourly?: { h: number; n: number }[]; hourlyAvg?: boolean;
   topSold?: { productId: number; code: string; name: string; orders: number; qty: number }[];
   pages?: { pageId: number; name: string; total: number; delivered: number; cancelled: number; rate: number }[];
+  supplier?: { total: number; delivered: number; cancelled: number; onRoad: number; pct: number; shops: { shopId: number; name: string; total: number; delivered: number; cancelled: number; onRoad: number }[] };
 }
 interface Eod { date: string; late: boolean; unassigned: number; notReceived: number; notSubmitted: number; notApproved: number; out: number }
 interface Attention { items: { key: string; tone: 'bad' | 'warn' | 'info'; icon: string; label: string; n: number; href: string; sub?: string }[] }
@@ -126,6 +127,7 @@ export function DashboardClient() {
             <Kpi label="Амжилт" value={`${s.kpi.successRate}%`} tone="ok" sub={s.kpi.total + s.kpi.cancelled ? (s.kpi.successRate >= 90 ? 'Сайн' : s.kpi.successRate >= 80 ? 'Дунд' : 'Сайжруулах') : '—'} />
             <Kpi label="Цуцлалт" value={`${s.kpi.cancelRate}%`} tone="bad" sub={s.kpi.total + s.kpi.cancelled ? (s.kpi.cancelRate <= 5 ? 'Маш сайн' : s.kpi.cancelRate <= 10 ? 'Хэвийн' : 'Анхаар!') : '—'} />
           </section>
+          {s.supplier && (s.supplier.total || s.supplier.cancelled) ? <SupplierOrders s={s} period={period} /> : null}
           {s.trend.length > 1 ? <Trend days={s.trend} /> : null}
           {s.hourly ? <Hourly s={s} /> : null}
           <div className="grid grid-cols-1 gap-4 xl:grid-cols-2">
@@ -170,6 +172,27 @@ export function DashboardClient() {
         </>) : !err ? <p className="text-muted">Ачаалж байна…</p> : null}
       </div>
     </>
+  );
+}
+
+/** #251: нийлүүлэгчийн (гадны дэлгүүрийн) захиалга — нийтээс хэд, дэлгүүр бүрээр */
+function SupplierOrders({ s, period }: { s: Summary; period: string }) {
+  const x = s.supplier!;
+  return (
+    <section data-supplier-orders aria-label="Нийлүүлэгчийн захиалга" className="min-w-0 rounded-2xl border border-line bg-surface p-4">
+      <h2 className="text-[15px] font-bold">Нийлүүлэгчийн захиалга: {num(x.total)} <span className="font-normal text-muted">/ нийт {num(s.kpi.total)} ({x.pct}%) · {period}</span></h2>
+      <p className="mt-1 text-[13px] text-muted">Хүргэгдсэн <b className="text-ok-ink">{num(x.delivered)}</b> · Цуцалсан <b className="text-bad-ink">{num(x.cancelled)}</b> · Явцад <b>{num(x.onRoad)}</b></p>
+      {x.shops.length ? (
+        <div className="mt-2 overflow-x-auto"><table className="w-full min-w-[320px] text-[13px]">
+          <thead><tr className="text-[12px] text-muted"><th className="py-1 text-left">Дэлгүүр</th><th className="px-2 text-right">Захиалга</th><th className="px-2 text-right">Хүргэсэн</th><th className="px-2 text-right">Цуцалсан</th></tr></thead>
+          <tbody>{x.shops.map((r) => (
+            <tr key={r.shopId} className="border-t border-line"><td className="max-w-[240px] py-1.5 font-semibold [overflow-wrap:anywhere]"><Link href={`/supplier?shop=${r.shopId}`} className="hover:underline">{r.name}</Link></td>
+              <td className="px-2 text-right font-bold">{num(r.total)}</td><td className="px-2 text-right">{num(r.delivered)}</td><td className="px-2 text-right">{num(r.cancelled)}</td></tr>
+          ))}</tbody>
+        </table></div>
+      ) : null}
+      <p className="mt-2 text-[11.5px] text-subtle">Тэр өдөр нийлүүлэгчид оноогдсон бараа 1+ ширхэг орсон захиалга (таны бараатай холимог ч орно).</p>
+    </section>
   );
 }
 

@@ -29,8 +29,8 @@ async function actor(roles: Role[]): Promise<UserActor> {
 }
 const H = 3_600_000;
 let sa: UserActor; let adm: UserActor; let op: UserActor; let drv: UserActor; let page: number; let v: number; let ph = 0;
-async function order(data: Record<string, unknown>, at = new Date(U.ubDayStart(U.ubDay()).getTime() + 2 * H)) {
-  const { order: o } = await O.createOrder(op, { phone: String(99500000 + ++ph), province: 'Улаанбаатар', district: 'Баянзүрх', khoroo: 1, addressDetail: 'Тест', pageId: page, lines: [{ variantId: v, qty: 1 }], idemKey: randomUUID(), deliveryDate: U.ubDay(new Date(), 1) });
+async function order(data: Record<string, unknown>, at = new Date(U.ubDayStart(U.ubDay()).getTime() + 2 * H), lines: { variantId: number; qty: number }[] = [{ variantId: v, qty: 1 }]) {
+  const { order: o } = await O.createOrder(op, { phone: String(99500000 + ++ph), province: 'Улаанбаатар', district: 'Баянзүрх', khoroo: 1, addressDetail: 'Тест', pageId: page, lines, idemKey: randomUUID(), deliveryDate: U.ubDay(new Date(), 1) });
   await db.order.update({ where: { id: o.id }, data: { confirmedAt: at, createdAt: at, ...data } });
 }
 beforeEach(async () => {
@@ -113,5 +113,26 @@ describe('Хянах самбар (#123)', () => {
     const a = await DB.attention(adm);
     expect(a.items.find((x) => x.key === 'reorder')).toBeUndefined();
     expect(Array.isArray((await DB.attention(sa)).items)).toBe(true);
+  });
+  it('#251 нийлүүлэгчийн захиалга: нийтээс хэд, холимог орно, дэлгүүр бүрээр, оноохоос өмнөх өдөр орохгүй; эрхгүйд дэлгүүрийн нэр харагдахгүй', async () => {
+    const SP = await import('@/lib/services/supplier');
+    const q = await P.createProduct(sa, { code: 'S1', name: 'Нийлүүлэгчийн бараа', price: 5000 });
+    const sv = q.variants[0]!.id;
+    const wh = (await db.warehouse.findFirstOrThrow()).id;
+    await D.createReceipt(sa, { warehouseId: wh, lines: [{ variantId: sv, qty: 50 }], idemKey: randomUUID() });
+    const { id: shop } = await SP.saveShop(adm, { name: 'Маш урт нэртэй гадны дэлгүүр Төгсөө' });
+    await SP.assignProduct(adm, { shopId: shop, productId: q.id });
+    await order({ status: 'DELIVERED' });
+    await order({ status: 'DELIVERED' });
+    await order({ status: 'DELIVERED' }, undefined, [{ variantId: sv, qty: 1 }]);
+    await order({ status: 'CANCELLED', cancelReason: 'NO_ANSWER' }, undefined, [{ variantId: sv, qty: 1 }]);
+    await order({ status: 'OUT_FOR_DELIVERY', driverId: drv.id }, undefined, [{ variantId: v, qty: 1 }, { variantId: sv, qty: 2 }]); // холимог
+    await order({ status: 'DELIVERED' }, new Date(U.ubDayStart(U.ubDay()).getTime() - 2 * H), [{ variantId: sv, qty: 1 }]); // өчигдөр — оноохоос өмнө
+    const s = await DB.summary(sa, 'day', undefined);
+    expect(s.kpi.total).toBe(4);
+    expect(s.supplier).toEqual({ total: 2, delivered: 1, cancelled: 1, onRoad: 1, pct: 50, shops: [{ shopId: shop, name: 'Маш урт нэртэй гадны дэлгүүр Төгсөө', total: 2, delivered: 1, cancelled: 1, onRoad: 1 }] });
+    expect((await DB.summary(sa, 'week', undefined)).supplier.total).toBe(2);
+    const P2 = await import('@/lib/permissions');
+    if (!P2.canView(adm.roles, 'supplier')) expect((await DB.summary(adm, 'day', undefined)).supplier.shops).toEqual([]);
   });
 });

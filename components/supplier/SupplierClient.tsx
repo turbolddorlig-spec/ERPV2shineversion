@@ -40,6 +40,8 @@ interface Day { shopId: number; date: string; status: 'OPEN' | 'TRANSFERRED'; li
 
 export function SupplierClient({ admin }: { admin: boolean }) {
   const [open, setOpen] = useState<number | null>(null);
+  // #251: хянах самбараас ?shop=N холбоосоор шууд дэлгүүрийг нээнэ
+  useEffect(() => { const n = Number(new URLSearchParams(window.location.search).get('shop')); if (admin && Number.isInteger(n) && n > 0) setOpen(n); }, [admin]);
   if (!admin) return <ShopPanel shopId={null} />;
   if (open !== null) return <ShopPanel shopId={open} onBack={() => setOpen(null)} />;
   return <AdminOverview onOpen={setOpen} />;

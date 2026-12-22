@@ -50,8 +50,8 @@ export async function summary(actor: UserActor, rangeIn: unknown, dateIn: unknow
   if (!isYmd(to)) throw badRequest('Огноо буруу');
   const n = RANGE[range]!;
   const from = addDays(to, -(n - 1));
-  return cached(`s:${range}:${to}`, range === 'day' ? 60_000 : 300_000, async () => {
-    const [days, reasons, products, hours, sold, pages] = await Promise.all([
+  const res = await cached(`s:${range}:${to}`, range === 'day' ? 60_000 : 300_000, async () => {
+    const [days, reasons, products, hours, sold, pages, supShops, supAll] = await Promise.all([
       db.$queryRaw<{ day: Date; total: number; all: number; scheduled: number; delivered: number; cancelled: number; inDelivery: number; waiting: number; postponed: number }[]>`
         SELECT (o."confirmedAt" + interval '8 hours')::date AS day, count(*) FILTER (WHERE ${live()})::int AS total, count(*) FILTER (WHERE NOT ${sched()})::int AS "all", count(*) FILTER (WHERE ${sched()})::int AS scheduled,
           count(*) FILTER (WHERE o.status = 'DELIVERED')::int AS delivered,
@@ -90,6 +90,27 @@ export async function summary(actor: UserActor, rangeIn: unknown, dateIn: unknow
         FROM "Order" o JOIN "Page" pg ON pg.id = o."pageId"
         WHERE ${REAL} AND o."confirmedAt" >= ${ubDayStart(from)} AND o."confirmedAt" < ${ubDayStart(addDays(to, 1))}
         GROUP BY 1, 2 ORDER BY 3 DESC LIMIT 12`,
+      // #251 (эзэн): нийлүүлэгчийн захиалга — тэр өдөр нийлүүлэгчид оноогдсон бараа 1+ (холимог захиалга ч орно), дэлгүүр бүрээр
+      db.$queryRaw<{ shopId: number; name: string; total: number; delivered: number; cancelled: number; onRoad: number }[]>`
+        SELECT s.id AS "shopId", s.name, count(*) FILTER (WHERE ${live()})::int AS total, count(*) FILTER (WHERE o.status = 'DELIVERED')::int AS delivered,
+          count(*) FILTER (WHERE o.status = 'CANCELLED' OR ${POSTPONED})::int AS cancelled,
+          count(*) FILTER (WHERE o.status IN ('ASSIGNED', 'OUT_FOR_DELIVERY'))::int AS "onRoad"
+        FROM "Order" o
+        JOIN LATERAL (SELECT DISTINCT a."shopId" FROM "OrderLine" l JOIN "SupplierProduct" a ON a."productId" = l."productId"
+          AND a."fromDate" <= (o."confirmedAt" + interval '8 hours')::date AND (a."toDate" IS NULL OR a."toDate" > (o."confirmedAt" + interval '8 hours')::date)
+          WHERE l."orderId" = o.id) x ON true
+        JOIN "SupplierShop" s ON s.id = x."shopId"
+        WHERE ${REAL} AND o."confirmedAt" >= ${ubDayStart(from)} AND o."confirmedAt" < ${ubDayStart(addDays(to, 1))}
+        GROUP BY 1, 2 ORDER BY 3 DESC, 2`,
+      db.$queryRaw<{ total: number; delivered: number; cancelled: number; onRoad: number }[]>`
+        SELECT count(*) FILTER (WHERE ${live()})::int AS total, count(*) FILTER (WHERE o.status = 'DELIVERED')::int AS delivered,
+          count(*) FILTER (WHERE o.status = 'CANCELLED' OR ${POSTPONED})::int AS cancelled,
+          count(*) FILTER (WHERE o.status IN ('ASSIGNED', 'OUT_FOR_DELIVERY'))::int AS "onRoad"
+        FROM "Order" o
+        WHERE ${REAL} AND o."confirmedAt" >= ${ubDayStart(from)} AND o."confirmedAt" < ${ubDayStart(addDays(to, 1))}
+          AND EXISTS (SELECT 1 FROM "OrderLine" l JOIN "SupplierProduct" a ON a."productId" = l."productId"
+            AND a."fromDate" <= (o."confirmedAt" + interval '8 hours')::date AND (a."toDate" IS NULL OR a."toDate" > (o."confirmedAt" + interval '8 hours')::date)
+            WHERE l."orderId" = o.id)`,
     ]);
     const hm = new Map(hours.map((x) => [x.h, x.n]));
     const byDay = new Map(days.map((d) => [ymdOf(d.day), d]));
@@ -111,8 +132,11 @@ export async function summary(actor: UserActor, rangeIn: unknown, dateIn: unknow
       hourlyAvg: n > 1,
       topSold: sold,
       pages: pages.map((p) => ({ ...p, rate: rate(p.delivered, p.total + p.cancelled) })),
+      supplier: { ...supAll[0]!, pct: rate(supAll[0]!.total, total), shops: supShops },
     };
   });
+  // Нийлүүлэгчийн хуудас үзэх эрхгүй бол дэлгүүрийн нэрсийг харуулахгүй (нийт тоо л)
+  return canView(actor.roles, 'supplier') ? res : { ...res, supplier: { ...res.supplier, shops: [] } };
 }
 
 /**
