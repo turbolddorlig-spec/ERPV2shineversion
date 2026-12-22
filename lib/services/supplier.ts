@@ -606,7 +606,7 @@ export async function assignProduct(actor: UserActor, b: { shopId?: unknown; pro
     if (reason.length < 5) throw badRequest('Хуучин огноогоор оноох шалтгаанаа бичнэ үү (тэр өдрөөс хойшхи борлуулалтыг нийлүүлэгчид нөхөж олгоно)', 'reason_required');
   }
   try {
-    return await db.$transaction(async (tx) => {
+    const res = await db.$transaction(async (tx): Promise<{ id: number; reopened?: boolean; fromDate?: string }> => {
       await tx.$executeRaw`SELECT pg_advisory_xact_lock(7301, ${productId}::int)`;
       const [shop, product] = await Promise.all([tx.supplierShop.findUnique({ where: { id: shopId } }), tx.product.findUnique({ where: { id: productId }, select: { id: true, code: true, name: true, status: true } })]);
       if (!shop) throw notFound('Дэлгүүр олдсонгүй');
@@ -620,6 +620,18 @@ export async function assignProduct(actor: UserActor, b: { shopId?: unknown; pro
           : `Энэ бараа «${open.shop.name}» дэлгүүрт оноогдсон байна. Нэг барааг 2 нийлүүлэгчид давхар төлөхгүйн тулд эхлээд тэндээс хасна уу.`, 'already_assigned');
       }
       const last = await tx.supplierProduct.findFirst({ where: { productId }, orderBy: { toDate: 'desc' } });
+      // #250: энэ дэлгүүрээс хассан барааг (хасалт хүчинтэй болоогүй эсвэл яг залгаа огноогоор) дахин нэмбэл хуучин хувиарлалтыг сэргээнэ
+      if (last?.toDate && last.shopId === shopId && fromDate <= ymdOf(last.toDate)) {
+        const oldFrom = ymdOf(last.fromDate);
+        const newFrom = fromDate < oldFrom ? fromDate : oldFrom;
+        if (newFrom < oldFrom) {
+          const other = await tx.supplierProduct.findFirst({ where: { productId, id: { not: last.id }, toDate: { gt: dateOnly(newFrom) } }, include: { shop: { select: { name: true } } } });
+          if (other) throw badRequest(`Энэ бараа ${ymdOf(other.toDate!)} хүртэл «${other.shop.name}»-д хамаарч байсан тул эхлэх огноо ${ymdOf(other.toDate!)}-аас хойш байна`);
+        }
+        await tx.supplierProduct.update({ where: { id: last.id }, data: { toDate: null, endedByName: null, fromDate: dateOnly(newFrom) } });
+        await writeAudit(actor, 'supplier.product_assigned', 'SupplierShop', String(shopId), { product: `${product.code} ${product.name}`, fromDate: newFrom, reopened: true, removedUntil: ymdOf(last.toDate), ...(newFrom < ubDay() && newFrom < oldFrom ? { backdated: true, reason } : {}) }, tx, ['money']);
+        return { id: last.id, reopened: true, fromDate: newFrom };
+      }
       if (last?.toDate && fromDate < ymdOf(last.toDate)) {
         throw badRequest(`Энэ бараа ${ymdOf(last.toDate)}-ны өмнө өөр дэлгүүрт хамаарч байсан тул эхлэх огноо ${ymdOf(last.toDate)}-аас хойш байна`);
       }
@@ -636,6 +648,9 @@ export async function assignProduct(actor: UserActor, b: { shopId?: unknown; pro
       await writeAudit(actor, 'supplier.product_assigned', 'SupplierShop', String(shopId), { product: `${product.code} ${product.name}`, fromDate, ...(fromDate < ubDay() ? { backdated: true, reason } : {}), ...(carried ? { deduction: carried } : {}) }, tx, ['money']);
       return { id: a.id };
     });
+    // Хуучин огноогоор бол шилжүүлсэн өдрүүдэд нөхөн олголт (нэмэгдэл) шууд үүснэ
+    if (fromDate < ubDay()) await syncAdjustments(shopId);
+    return res;
   } catch (e) {
     if (e instanceof Prisma.PrismaClientKnownRequestError && e.code === 'P2002') throw conflict('Энэ бараа өөр дэлгүүрт оноогдсон байна', 'already_assigned');
     throw e;
@@ -663,20 +678,27 @@ export async function changeFromDate(actor: UserActor, b: { shopId?: unknown; id
     const rows = await tx.supplierProduct.findMany({ where: { shopId, toDate: null, ...(ids ? { id: { in: ids } } : {}) } });
     if (!rows.length) throw notFound('Идэвхтэй бараа олдсонгүй');
     const info = await productInfo(tx, rows.map((r) => r.productId));
-    let changed = 0; const skipped: string[] = [];
+    let changed = 0; let kept = 0; const skipped: string[] = [];
     for (const r of rows) {
       await tx.$executeRaw`SELECT pg_advisory_xact_lock(7301, ${r.productId}::int)`;
       const old = ymdOf(r.fromDate);
       if (old === fromDate) continue;
+      // #250: «Бүх бараа» нь зөвхөн хожуу эхэлсэн барааг ЭРТ болгоно — аль хэдийн эрт эхэлсэн барааг хойшлуулахгүй
+      if (old < fromDate && !ids) { kept++; continue; }
       // Өмнө нь өөр (эсвэл энэ) дэлгүүрт хамаарч байсан хугацаатай давхцахгүй
       const prev = await tx.supplierProduct.findFirst({ where: { productId: r.productId, id: { not: r.id }, toDate: { gt: dateOnly(fromDate) } }, include: { shop: { select: { name: true } } } });
       const name = `${info.get(r.productId)?.code ?? ''} ${info.get(r.productId)?.name ?? ''}`.trim();
       if (prev) { skipped.push(`${name} — ${ymdOf(prev.toDate!)} хүртэл «${prev.shop.name}»-д хамаарч байсан`); continue; }
+      // #250: хойшлуулбал шилжүүлсэн өдрийн борлуулалт буцаалт болно — тийм өдөр байвал хориглоно (бараа авахгүй бол «Хасах»)
+      if (old < fromDate) {
+        const paid = await tx.supplierDayItem.findFirst({ where: { productId: r.productId, qty: { gt: 0 }, day: { shopId, status: DONE, date: { gte: r.fromDate, lt: dateOnly(fromDate) } } }, include: { day: { select: { date: true } } } });
+        if (paid) { skipped.push(`${name} — ${ymdOf(paid.day.date)}-ны борлуулалтыг аль хэдийн шилжүүлсэн тул эхлэх огноог хойшлуулахгүй (буцаалт болно). Цаашид энэ нийлүүлэгчийнх биш бол «Хасах» товчийг ашиглана уу`); continue; }
+      }
       await tx.supplierProduct.update({ where: { id: r.id }, data: { fromDate: dateOnly(fromDate) } });
       await writeAudit(actor, 'supplier.product_from_changed', 'SupplierShop', String(shopId), { product: name, from: old, to: fromDate, reason }, tx, ['money']);
       changed++;
     }
-    return { changed, skipped };
+    return { changed, kept, skipped };
   });
   // Шилжүүлсэн өдрүүдэд нөлөөлбөл буцаалт / нэмэгдэл үүснэ
   await syncAdjustments(shopId);

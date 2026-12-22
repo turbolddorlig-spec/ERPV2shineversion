@@ -571,7 +571,10 @@ function ProductsTab({ d, post }: { d: Detail; post: Post }) {
   const changeFrom = (body: { ids?: number[]; all?: boolean }, label: string) => {
     if (fr.trim().length < 5) { alert('Шалтгаанаа бичнэ үү (5+ тэмдэгт)'); return; }
     if (!confirm(`${label} эхлэх огноог ${fd} болгох уу? ${fd} өдрөөс хойшхи борлуулалт нийлүүлэгчийн тооцоонд орно.`)) return;
-    void post({ action: 'fromDate', shopId: d.shop.id, fromDate: fd, reason: fr, ...body }, 'Эхлэх огноо өөрчлөгдлөө');
+    void post({ action: 'fromDate', shopId: d.shop.id, fromDate: fd, reason: fr, ...body }, 'Эхлэх огноо өөрчлөгдлөө').then((r) => {
+      const sk = (r?.skipped as string[] | undefined) ?? [];
+      if (sk.length) alert(`Өөрчлөөгүй:\n${sk.join('\n')}`);
+    });
   };
   useEffect(() => {
     if (!q.trim()) { setRes([]); return; }
@@ -602,11 +605,11 @@ function ProductsTab({ d, post }: { d: Detail; post: Post }) {
       {d.isSuperAdmin && list.some((p) => p.active && !p.toDate) ? (
         <div data-from-date className="flex min-w-0 flex-col gap-2 rounded-2xl border border-warn/40 bg-warn-soft/40 p-3">
           <b className="text-[13.5px]">Эхлэх огноо өөрчлөх</b>
-          <p className="text-[12px] text-muted">Хожуу нэмсэн бараанд өмнөх өдрүүдийн борлуулалтыг тооцуулах (хамгийн ихдээ 90 хоног). Тэр өдрүүдийг аль хэдийн өөр замаар төлөөгүй эсэхийг шалгаарай.</p>
+          <p className="text-[12px] text-muted">Хожуу нэмсэн бараанд өмнөх өдрүүдийн борлуулалтыг тооцуулах (хамгийн ихдээ 90 хоног). Тэр өдрүүдийг аль хэдийн өөр замаар төлөөгүй эсэхийг шалгаарай. Эрт эхэлсэн барааны огноо хойшлохгүй — шилжүүлсэн борлуулалт буцаалт болохоос хамгаална.</p>
           <div className="flex flex-wrap items-center gap-2">
             <input type="date" value={fd} max={d.today} onChange={(e) => e.target.value && setFd(e.target.value)} className={inputCls} aria-label="Шинэ эхлэх огноо" />
             <input value={fr} onChange={(e) => setFr(e.target.value)} maxLength={300} placeholder="Шалтгаан (жишээ: 11/19-өөс хойш энэ нийлүүлэгчийн бараа)" className={clsx(inputCls, 'min-w-0 flex-1')} aria-label="Шалтгаан" />
-            <Button size="sm" variant="primary" onClick={() => changeFrom({ all: true }, 'Энэ дэлгүүрийн БҮХ идэвхтэй барааны')}>Бүх барааг энэ өдрөөс</Button>
+            <Button size="sm" variant="primary" onClick={() => changeFrom({ all: true }, `${fd}-аас хойш эхэлсэн бүх барааны`)}>Хожуу эхэлсэн бүх барааг энэ өдрөөс</Button>
           </div>
         </div>
       ) : null}

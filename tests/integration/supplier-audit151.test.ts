@@ -134,12 +134,12 @@ describe('#151 нийлүүлэгч', () => {
     await err(SP.changeFromDate(sa, { shopId: shop, all: true, fromDate: yest }), 400, 'reason_required');
     await err(SP.changeFromDate(sa, { shopId: shop, all: true, fromDate: '2020-01-01', reason: 'Хожуу бүртгэсэн' }), 400, 'too_old');
     await err(SP.changeFromDate(sa, { shopId: shop, all: true, fromDate: U.ubDay(new Date(), 1), reason: 'Хожуу бүртгэсэн' }), 400);
-    expect(await SP.changeFromDate(sa, { shopId: shop, all: true, fromDate: yest, reason: '11/19-өөс энэ нийлүүлэгчийн бараа' })).toEqual({ changed: 2, skipped: [] });
+    expect(await SP.changeFromDate(sa, { shopId: shop, all: true, fromDate: yest, reason: '11/19-өөс энэ нийлүүлэгчийн бараа' })).toEqual({ changed: 2, kept: 0, skipped: [] });
     expect((await SP.dayView(adm, shop, yest)).totals).toMatchObject({ qty: 1, sales: 20000, net: 20000 - 6000 });
     expect(await db.auditLog.count({ where: { action: 'supplier.product_from_changed' } })).toBe(2);
     // бараа бүрээр: оймсыг өнөөдөр болговол зөвхөн тэр өөрчлөгдөнө
     const sockA = await db.supplierProduct.findFirstOrThrow({ where: { shopId: shop, productId: sockP } });
-    expect(await SP.changeFromDate(sa, { shopId: shop, ids: [sockA.id], fromDate: today, reason: 'Оймс өнөөдрөөс' })).toEqual({ changed: 1, skipped: [] });
+    expect(await SP.changeFromDate(sa, { shopId: shop, ids: [sockA.id], fromDate: today, reason: 'Оймс өнөөдрөөс' })).toEqual({ changed: 1, kept: 0, skipped: [] });
     expect(U.ymdOf((await db.supplierProduct.findUniqueOrThrow({ where: { id: sockA.id } })).fromDate)).toBe(today);
   });
 
@@ -215,4 +215,48 @@ describe('#151 нийлүүлэгч', () => {
     expect(det.history).toEqual([]);
     await err(SO.supplierReorderCancel(ub2, null, ro.id), 403);
   });
+  it('#250 эхлэх огноог хойшлуулж шилжүүлсэн борлуулалтыг буцаалт болгохгүй; буруу хойшлуулсныг эрт болгоход тэгшрэнэ; хассан барааг дахин нэмэхэд сэргээнэ', async () => {
+    const shop = await shopWith();
+    const d5 = U.ubDay(new Date(), -5); const d3 = U.ubDay(new Date(), -3); const d1 = U.ubDay(new Date(), -1);
+    await db.$executeRaw`UPDATE "SupplierProduct" SET "fromDate" = ${U.dateOnly(d5)}::date`;
+    const [a] = await out([[{ variantId: shoe, qty: 2 }]]);
+    await DR.deliverOrder(drv, a!, { payment: 'CASH' });
+    await shift(-3);
+    await SP.transferDay(adm, { shopId: shop, date: d3 });
+    const why = 'Шинэ бараануудыг өчигдрөөс';
+    // «Бүх бараа» — аль хэдийн эрт эхэлсэн барааг хойшлуулахгүй, буцаалт үүсэхгүй
+    expect(await SP.changeFromDate(sa, { shopId: shop, all: true, fromDate: d1, reason: why })).toEqual({ changed: 0, kept: 2, skipped: [] });
+    // бараа бүрээр: шилжүүлсэн борлуулалттай гутлыг хойшлуулахгүй; борлуулалтгүй оймсыг болно
+    const rows = await db.supplierProduct.findMany({ where: { shopId: shop }, orderBy: { productId: 'asc' } });
+    const shoeA = rows.find((r) => r.productId === shoeP)!; const sockA = rows.find((r) => r.productId === sockP)!;
+    const r1 = await SP.changeFromDate(sa, { shopId: shop, ids: [shoeA.id, sockA.id], fromDate: d1, reason: why });
+    expect([r1.changed, r1.skipped.length]).toEqual([1, 1]);
+    expect(r1.skipped[0]).toContain(`${d3}-ны борлуулалтыг аль хэдийн шилжүүлсэн`);
+    expect(U.ymdOf((await db.supplierProduct.findUniqueOrThrow({ where: { id: shoeA.id } })).fromDate)).toBe(d5);
+    expect(await db.supplierAdjustment.count()).toBe(0);
+    // Өмнөх хувилбарын алдаагаар хойшилсон байдал (бодит тохиолдол) → буцаалт; эрт болгоход яг тэнцүү нэмэгдэл
+    await db.supplierProduct.update({ where: { id: shoeA.id }, data: { fromDate: U.dateOnly(d1) } });
+    await SP.syncAdjustments(shop);
+    const ref = await db.supplierAdjustment.findFirstOrThrow({ where: { kind: 'REFUND' } });
+    expect(ref.amount).toBe(-(40000 - 12000));
+    await SP.changeFromDate(sa, { shopId: shop, ids: [shoeA.id], fromDate: d5, reason: 'Буруу хойшлуулсныг засав' });
+    const adj = await db.supplierAdjustment.findMany({ where: { shopId: shop } });
+    expect(adj.map((x) => x.kind).sort()).toEqual(['ADDITION', 'REFUND']);
+    expect(adj.reduce((n, x) => n + x.amount, 0)).toBe(0);
+    expect((await SP.shopDetail(adm, shop)).balance.pendingAdj).toBe(0);
+    // хассан барааг (маргаашаас хүчинтэй) дахин нэмэх — хуучин хувиарлалт сэргэнэ, эрт огноо өгвөл тэр огноо
+    await SP.unassignProduct(adm, shoeA.id);
+    await err(SP.assignProduct(adm, { shopId: shop, productId: shoeP, fromDate: U.ubDay(new Date(), -10) }), 400, 'reason_required');
+    const re = await SP.assignProduct(adm, { shopId: shop, productId: shoeP, fromDate: today });
+    expect(re).toMatchObject({ id: shoeA.id, reopened: true, fromDate: d5 });
+    const row = await db.supplierProduct.findUniqueOrThrow({ where: { id: shoeA.id } });
+    expect([row.toDate, U.ymdOf(row.fromDate)]).toEqual([null, d5]);
+    await SP.unassignProduct(adm, shoeA.id);
+    const d7 = U.ubDay(new Date(), -7);
+    expect(await SP.assignProduct(adm, { shopId: shop, productId: shoeP, fromDate: d7, reason: 'Үнэндээ 7 хоногийн өмнөөс' })).toMatchObject({ reopened: true, fromDate: d7 });
+    expect(await db.supplierProduct.count({ where: { productId: shoeP } })).toBe(1);
+    expect((await SP.shopDetail(adm, shop)).balance.pendingAdj).toBe(0);
+    await recOk();
+  });
 });
+
