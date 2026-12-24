@@ -25,11 +25,12 @@ interface Transfer { at: string; byName: string | null; from: string; to: string
 interface ShopRow { id: number; name: string; contactName: string; contactPhone: string; isActive: boolean; hasLogin: boolean; productCount: number; openDays: number; balance: number; pendingAdj: number; monthSales: number; spark?: Spark[]; lastTransfer?: Transfer | null }
 interface Overview { stats: { activeShops: number; monthSales: number; monthNet: number; todaySales: number; todayNet: number; balance: number }; orderDays: OrderDay[]; shops: ShopRow[]; isSuperAdmin: boolean; defaults: Ded }
 interface Ded { operatorCost: number; deliveryCost: number; marketingCost: number; otherCost: number; otherNote: string }
-interface Prod { id: number; productId: number; code: string; name: string; fromDate: string; toDate: string | null; active: boolean; createdByName: string; endedByName: string | null; deduction: Ded }
+interface Prod { id: number; productId: number; code: string; name: string; fromDate: string; toDate: string | null; active: boolean; createdByName: string; endedByName: string | null; deduction: Ded; codeMismatch?: boolean }
 interface Adj { id: number; kind: string; kindLabel: string; sourceDate: string | null; orderNumber: string | null; productName: string | null; qty: number; sales: number; deduction: number; amount: number; reason: string; createdAt: string; appliedDate: string | null }
 interface RangeDay { date: string; status: string; qty: number; sales: number; deductions: number; net: number; adjustments: number; payable: number; unfinished: number }
 interface Detail {
-  shop: { id: number; name: string; contactName: string; contactPhone: string; isActive: boolean; version: number };
+  shop: { id: number; name: string; contactName: string; contactPhone: string; isActive: boolean; version: number; codePrefix?: string | null };
+  prefixCandidates?: { id: number; code: string; name: string }[];
   admin: boolean; isSuperAdmin: boolean; today: string; products: Prod[]; defaults: Ded | null;
   balance: { openDays: number; openNet: number; pendingAdj: number; pendingAdjCount: number; balance: number };
   openDays: RangeDay[]; transferredDays: RangeDay[]; adjustments: Adj[]; orderDays: OrderDay[]; spark?: Spark[]; transfers?: Transfer[];
@@ -247,9 +248,10 @@ function ShopDialog({ shop, onClose, onDone }: { shop?: Detail['shop']; onClose:
   const [name, setName] = useState(shop?.name ?? '');
   const [cn, setCn] = useState(shop?.contactName ?? '');
   const [cp, setCp] = useState(shop?.contactPhone ?? '');
+  const [pre, setPre] = useState(shop?.codePrefix ?? '');
   const [err, setErr] = useState<string | null>(null);
   const save = async () => {
-    try { const r = await api<{ id: number }>('/api/supplier', { method: 'POST', json: { action: 'shop', id: shop?.id, version: shop?.version, name, contactName: cn, contactPhone: cp } }); onDone(r.id); } catch (e) { setErr(msg(e)); }
+    try { const r = await api<{ id: number }>('/api/supplier', { method: 'POST', json: { action: 'shop', id: shop?.id, version: shop?.version, name, contactName: cn, contactPhone: cp, codePrefix: pre } }); onDone(r.id); } catch (e) { setErr(msg(e)); }
   };
   return (
     <Modal open onClose={onClose} title={shop ? 'Дэлгүүр засах' : 'Шинэ дэлгүүр'} footer={<><Button onClick={onClose}>Болих</Button><Button variant="primary" onClick={() => void save()}>Хадгалах</Button></>}>
@@ -258,6 +260,11 @@ function ShopDialog({ shop, onClose, onDone }: { shop?: Detail['shop']; onClose:
         <label className="flex flex-col gap-1 text-[13px] font-semibold text-muted">Дэлгүүрийн нэр<input data-autofocus value={name} onChange={(e) => setName(e.target.value)} className={inputCls} /></label>
         <label className="flex flex-col gap-1 text-[13px] font-semibold text-muted">Холбогдох хүн<input value={cn} onChange={(e) => setCn(e.target.value)} className={inputCls} /></label>
         <label className="flex flex-col gap-1 text-[13px] font-semibold text-muted">Утас<input value={cp} inputMode="tel" onChange={(e) => setCp(e.target.value)} className={inputCls} /></label>
+        {/* #253: кодын эхлэл → автоматаар оноох */}
+        <label className="flex flex-col gap-1 text-[13px] font-semibold text-muted">Барааны кодын эхлэл
+          <input data-code-prefix value={pre} maxLength={10} placeholder="жишээ: TUS" onChange={(e) => setPre(e.target.value.replace(/[^A-Za-z]/g, '').toUpperCase())} className={inputCls} />
+          <span className="font-normal text-subtle">{pre ? `${pre}0240 гэх мэт кодтой шинэ бараа энэ дэлгүүрт өнөөдрөөс автоматаар оноогдоно. Код өөр эхлэл рүү солигдвол маргаашаас шилжинэ.` : 'Хоосон бол барааг гараар л нэмнэ.'}</span>
+        </label>
       </div>
     </Modal>
   );
@@ -657,8 +664,22 @@ function ProductsTab({ d, post }: { d: Detail; post: Post }) {
     return () => clearTimeout(t);
   }, [q]);
   const list = d.products.filter((p) => showOld || p.active);
+  const cand = d.prefixCandidates ?? [];
   return (
     <div className="flex flex-col gap-4">
+      {d.shop.codePrefix ? (
+        <div data-prefix-box className="flex min-w-0 flex-col gap-2 rounded-2xl border border-line bg-surface p-4">
+          <b className="text-[14px]">Кодын эхлэл: {d.shop.codePrefix}</b>
+          <p className="text-[12.5px] text-muted">{d.shop.codePrefix}-ээр эхэлсэн шинэ бараа автоматаар энэ дэлгүүрт оноогдоно (засах: дээрх «Засах» товч).</p>
+          {cand.length ? (<>
+            <p className="text-[13px]">{d.shop.codePrefix}-ээр эхэлсэн боловч оноогдоогүй <b>{cand.length}</b> бараа байна:</p>
+            <div className="flex max-h-[180px] min-w-0 flex-col gap-0.5 overflow-y-auto rounded-xl bg-surface2 p-2 text-[12.5px]">
+              {cand.map((p) => <span key={p.id} className="min-w-0 break-words"><b>{p.code}</b> · {p.name}</span>)}
+            </div>
+            <Button size="sm" variant="primary" className="self-start" onClick={() => { if (confirm(`${cand.length} барааг өнөөдрөөс энэ дэлгүүрт оноох уу? Өмнөх өдрүүдийн тооцоо өөрчлөгдөхгүй.`)) void post({ action: 'prefix-assign' }, 'Оноогдлоо'); }}>{cand.length} барааг өнөөдрөөс оноох</Button>
+          </>) : <p className="text-[12.5px] text-ok-ink">✓ {d.shop.codePrefix}-ээр эхэлсэн бүх бараа оноогдсон</p>}
+        </div>
+      ) : null}
       <div className="flex flex-col gap-2 rounded-2xl border border-line bg-surface p-4">
         <b className="text-[14px]">Бараа нэмэх</b>
         <div className="flex flex-wrap gap-2">
@@ -707,7 +728,7 @@ function ProductRow({ p, post, canEdit, onFrom, fromLabel }: { p: Prod; shopId: 
   return (
     <div className={clsx('flex min-w-0 flex-col gap-3 rounded-2xl border border-line bg-surface p-4', !p.active && 'opacity-70')}>
       <div className="flex flex-wrap items-start justify-between gap-2">
-        <div className="min-w-0"><b className="break-words">{p.name}</b><div className="break-words text-[12px] text-muted">{p.code} · {p.fromDate}-аас{p.toDate ? ` ${p.toDate} хүртэл (${p.endedByName ?? ''})` : ''} · {p.createdByName}</div></div>
+        <div className="min-w-0"><b className="break-words">{p.name}</b>{p.codeMismatch ? <> <Badge tone="warn">Код эхлэлтэй таарахгүй</Badge></> : null}<div className="break-words text-[12px] text-muted">{p.code} · {p.fromDate}-аас{p.toDate ? ` ${p.toDate} хүртэл (${p.endedByName ?? ''})` : ''} · {p.createdByName}</div></div>
         {onFrom ? <Button size="sm" onClick={onFrom}>Эхлэх огноо → {fromLabel}</Button> : null}
         {p.active && !p.toDate ? <Button size="sm" onClick={() => { if (confirm(`«${p.name}»-ийг хасах уу? Өнөөдрийн падаан энэ дэлгүүрт тооцогдоно, маргаашаас хамаарахгүй.`)) void post({ action: 'unassign', id: p.id }, 'Хасагдлаа'); }}>Хасах</Button> : <Badge>{p.toDate ? `${p.toDate}-аас хасагдсан` : ''}</Badge>}
       </div>

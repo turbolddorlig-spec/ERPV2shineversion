@@ -529,12 +529,14 @@ export async function shopDetail(actor: UserActor, shopIdIn?: unknown) {
   const ded = new Map(deds.map((d) => [d.productId, d]));
   const ad = new Map(await appliedDateMap(db, adjAll));
   return {
-    shop: { id: shop.id, name: shop.name, contactName: shop.contactName, contactPhone: shop.contactPhone, isActive: shop.isActive, version: shop.version },
+    shop: { id: shop.id, name: shop.name, contactName: shop.contactName, contactPhone: shop.contactPhone, isActive: shop.isActive, version: shop.version, codePrefix: shop.codePrefix },
+    prefixCandidates: admin && shop.codePrefix ? await prefixCandidates(db, shop.codePrefix) : [],
     admin, isSuperAdmin: isSA(actor), today: ubDay(), defaults: admin ? await getDefaults(db) : null,
     products: assignments.map((a) => {
       const d = ded.get(a.productId);
       return { id: a.id, productId: a.productId, code: info.get(a.productId)?.code ?? '', name: info.get(a.productId)?.name ?? '', fromDate: ymdOf(a.fromDate), toDate: a.toDate ? ymdOf(a.toDate) : null,
         active: !a.toDate || ymdOf(a.toDate) > ubDay(), createdByName: a.createdByName, endedByName: a.endedByName,
+        codeMismatch: !!shop.codePrefix && !a.toDate && codePrefixOf(info.get(a.productId)?.code ?? '') !== shop.codePrefix,
         deduction: { operatorCost: d?.operatorCost ?? 0, deliveryCost: d?.deliveryCost ?? 0, marketingCost: d?.marketingCost ?? 0, otherCost: d?.otherCost ?? 0, otherNote: d?.otherNote ?? '' } };
     }),
     balance: { openDays: b.openDays, openNet: b.openNet, pendingAdj: b.pendingAdj, pendingAdjCount: b.pendingAdjCount, balance: b.balance },
@@ -550,11 +552,14 @@ export async function shopDetail(actor: UserActor, shopIdIn?: unknown) {
 
 // ───────────── Удирдлага: дэлгүүр, бараа, суутгал ─────────────
 
-export async function saveShop(actor: UserActor, b: { id?: unknown; name?: unknown; contactName?: unknown; contactPhone?: unknown; version?: unknown }) {
+export async function saveShop(actor: UserActor, b: { id?: unknown; name?: unknown; contactName?: unknown; contactPhone?: unknown; codePrefix?: unknown; version?: unknown }) {
   assertAdmin(actor);
   const name = cleanText(b.name, 120);
   if (name.length < 2) throw badRequest('Дэлгүүрийн нэр бичнэ үү');
-  const data = { name, contactName: cleanText(b.contactName, 120), contactPhone: cleanText(b.contactPhone, 40) };
+  // #253: кодын эхлэл — латин үсэг 2–10, том үсгээр; хоосон бол автомат оноолтгүй
+  const pre = String(b.codePrefix ?? '').trim().toUpperCase();
+  if (pre && !/^[A-Z]{2,10}$/.test(pre)) throw badRequest('Кодын эхлэл зөвхөн латин үсэг, 2–10 тэмдэгт (жишээ: TUS)', 'bad_prefix');
+  const data = { name, contactName: cleanText(b.contactName, 120), contactPhone: cleanText(b.contactPhone, 40), ...(b.codePrefix !== undefined ? { codePrefix: pre || null } : {}) };
   try {
     if (b.id) {
       const id = shopIdOf(b.id);
@@ -572,7 +577,9 @@ export async function saveShop(actor: UserActor, b: { id?: unknown; name?: unkno
       return { id: s.id };
     });
   } catch (e) {
-    if (e instanceof Prisma.PrismaClientKnownRequestError && e.code === 'P2002') throw conflict('Ийм нэртэй дэлгүүр бүртгэлтэй байна');
+    if (e instanceof Prisma.PrismaClientKnownRequestError && e.code === 'P2002') {
+      throw conflict(String(e.meta?.target ?? '').includes('codePrefix') ? `«${pre}» кодын эхлэл өөр нийлүүлэгчид тохируулагдсан байна` : 'Ийм нэртэй дэлгүүр бүртгэлтэй байна', 'taken');
+    }
     throw e;
   }
 }
@@ -648,13 +655,7 @@ export async function assignProduct(actor: UserActor, b: { shopId?: unknown; pro
       const a = await tx.supplierProduct.create({ data: { shopId, productId, fromDate: dateOnly(fromDate), createdByName: actor.name } });
       // Анхдагч суутгал автоматаар (#100) — өмнө тохируулсан бол хэвээр.
       // Аудит #151 (эзний шийдвэр): өөр дэлгүүрээс шилжиж ирвэл Супер админы тавьсан хуучин суутгал нь дагана
-      let carried: string | null = null;
-      if (!(await tx.supplierDeduction.findUnique({ where: { shopId_productId: { shopId, productId } } }))) {
-        const prev = await tx.supplierDeduction.findFirst({ where: { productId, shopId: { not: shopId } }, orderBy: { updatedAt: 'desc' } });
-        const v = prev ? { operatorCost: prev.operatorCost, deliveryCost: prev.deliveryCost, marketingCost: prev.marketingCost, otherCost: prev.otherCost, otherNote: prev.otherNote } : await getDefaults(tx);
-        if (prev) carried = `дэлгүүр #${prev.shopId}-ийн суутгал дагав`;
-        await tx.supplierDeduction.create({ data: { shopId, productId, ...v, updatedByName: prev ? `${actor.name} (өмнөх дэлгүүрээс)` : `${actor.name} (анхдагч)` } });
-      }
+      const carried = await ensureDeduction(tx, shopId, productId, actor.name);
       await writeAudit(actor, 'supplier.product_assigned', 'SupplierShop', String(shopId), { product: `${product.code} ${product.name}`, fromDate, ...(fromDate < ubDay() ? { backdated: true, reason } : {}), ...(carried ? { deduction: carried } : {}) }, tx, ['money']);
       return { id: a.id };
     });
@@ -665,6 +666,107 @@ export async function assignProduct(actor: UserActor, b: { shopId?: unknown; pro
     if (e instanceof Prisma.PrismaClientKnownRequestError && e.code === 'P2002') throw conflict('Энэ бараа өөр дэлгүүрт оноогдсон байна', 'already_assigned');
     throw e;
   }
+}
+
+/** Анхдагч суутгал (#100); өөр дэлгүүрээс шилжиж ирвэл Супер админы тавьсан хуучин суутгал дагана (#151). Буцаах: дагасан бол тайлбар */
+async function ensureDeduction(tx: Tx, shopId: number, productId: number, byName: string): Promise<string | null> {
+  if (await tx.supplierDeduction.findUnique({ where: { shopId_productId: { shopId, productId } } })) return null;
+  const prev = await tx.supplierDeduction.findFirst({ where: { productId, shopId: { not: shopId } }, orderBy: { updatedAt: 'desc' } });
+  const v = prev ? { operatorCost: prev.operatorCost, deliveryCost: prev.deliveryCost, marketingCost: prev.marketingCost, otherCost: prev.otherCost, otherNote: prev.otherNote } : await getDefaults(tx);
+  await tx.supplierDeduction.create({ data: { shopId, productId, ...v, updatedByName: prev ? `${byName} (өмнөх дэлгүүрээс)` : `${byName} (анхдагч)` } });
+  return prev ? `дэлгүүр #${prev.shopId}-ийн суутгал дагав` : null;
+}
+
+// ───────────── #253: кодын эхлэлээр автоматаар оноох ─────────────
+
+/** Кодын эхний латин үсгүүд (TUS0240 → TUS) */
+export const codePrefixOf = (code: string) => (code.match(/^[A-Za-z]+/)?.[0] ?? '').toUpperCase();
+
+/**
+ * Бараа үүсгэх (oldCode = null) / код солиход дуудна (барааны гүйлгээ дотор).
+ * Шинэ бараа: эхлэл нь нийлүүлэгчийнх бол ӨНӨӨДРӨӨС оноогдоно.
+ * Код солиход (эхлэл өөрчлөгдвөл): өнөөдрийн падаан хуучин нийлүүлэгчид, МАРГААШААС шинэд (эсвэл хасагдана) — «Хасах»-тай адил.
+ * Гараар (эхлэлгүй) оноосон барааг өөр нийлүүлэгчийн эхлэл рүү солихоос бусад үед хөндөхгүй.
+ */
+export async function applyCodePrefix(tx: Tx, actor: { id: string | null; name: string }, productId: number, oldCode: string | null, newCode: string): Promise<string | null> {
+  const newP = codePrefixOf(newCode); const oldP = oldCode === null ? null : codePrefixOf(oldCode);
+  if (oldP !== null && oldP === newP) return null;
+  const shop = newP ? await tx.supplierShop.findFirst({ where: { codePrefix: newP, isActive: true } }) : null;
+  if (oldP === null && !shop) return null;
+  await tx.$executeRaw`SELECT pg_advisory_xact_lock(7301, ${productId}::int)`;
+  const today = ubDay(); const tomorrow = addDays(today, 1);
+  const open = await tx.supplierProduct.findFirst({ where: { productId, toDate: null }, include: { shop: { select: { name: true, codePrefix: true } } } });
+  if (open && open.shopId === shop?.id) return null;
+  const p = await tx.product.findUnique({ where: { id: productId }, select: { code: true, name: true, status: true } });
+  if (!p || p.status === 'ARCHIVED') return null;
+  const label = `${p.code} ${p.name}`;
+  const notes: string[] = [];
+  let from = today;
+  if (open) {
+    // Гараар оноосныг зөвхөн өөр нийлүүлэгчийн эхлэл рүү шилжихэд л хасна
+    if (!shop && open.shop.codePrefix !== oldP) return null;
+    const of = ymdOf(open.fromDate);
+    const until = of > tomorrow ? of : tomorrow;
+    await tx.supplierProduct.update({ where: { id: open.id }, data: { toDate: dateOnly(until), endedByName: `${actor.name} (код ${oldP || '—'} → ${newP || '—'})` } });
+    await writeAudit(actor, 'supplier.product_unassigned', 'SupplierShop', String(open.shopId), { product: label, until, auto: `код ${oldCode} → ${newCode}` }, tx, ['money']);
+    notes.push(`«${open.shop.name}»-ээс ${until}-аас хасагдав`);
+    from = until;
+  }
+  if (shop) {
+    const last = await tx.supplierProduct.findFirst({ where: { productId, toDate: { not: null } }, orderBy: [{ toDate: 'desc' }, { id: 'desc' }] });
+    if (last?.toDate && ymdOf(last.toDate) > from) from = ymdOf(last.toDate);
+    // Энэ дэлгүүрийн хувиарлалт яг залгаа (хасалт хүчинтэй болоогүй) бол шинэ мөр биш — сэргээнэ
+    const same = await tx.supplierProduct.findFirst({ where: { productId, shopId: shop.id, toDate: { gte: dateOnly(from) } }, orderBy: [{ toDate: 'desc' }, { id: 'desc' }] });
+    if (same) {
+      await tx.supplierProduct.update({ where: { id: same.id }, data: { toDate: null, endedByName: null } });
+      // түүний дараа үүссэн (одоохондоо эхлээгүй) өөр дэлгүүрийн мөрийг хаана — давхцахгүй
+      await tx.supplierProduct.updateMany({ where: { productId, id: { not: same.id }, fromDate: { gte: same.fromDate }, toDate: { gt: dateOnly(today) } }, data: { toDate: dateOnly(tomorrow) } });
+    } else {
+      await tx.supplierProduct.create({ data: { shopId: shop.id, productId, fromDate: dateOnly(from), createdByName: `${actor.name} (код ${newP})` } });
+    }
+    const carried = await ensureDeduction(tx, shop.id, productId, actor.name);
+    await writeAudit(actor, 'supplier.product_assigned', 'SupplierShop', String(shop.id), { product: label, fromDate: from, auto: `код ${newP}`, ...(carried ? { deduction: carried } : {}) }, tx, ['money']);
+    notes.push(`«${shop.name}»-д ${from}-аас оноогдов`);
+  }
+  bustSupplierOverview();
+  return notes.length ? `Нийлүүлэгч (код ${newP || '—'}): ${notes.join('; ')}` : null;
+}
+
+/** Эхлэлтэй таарах, ямар ч нийлүүлэгчид (өнөөдөр, цаашид) оноогдоогүй бараа */
+async function prefixCandidates(tx: Tx | typeof db, prefix: string) {
+  const today = dateOnly(ubDay());
+  return tx.$queryRaw<{ id: number; code: string; name: string }[]>`
+    SELECT p.id, p.code, p.name FROM "Product" p
+    WHERE p.status <> 'ARCHIVED' AND upper(substring(p.code from '^[A-Za-z]+')) = ${prefix}
+      AND NOT EXISTS (SELECT 1 FROM "SupplierProduct" a WHERE a."productId" = p.id AND (a."toDate" IS NULL OR a."toDate" > ${today}::date))
+    ORDER BY p.code LIMIT 500`;
+}
+
+/** Хуучин бараа: жагсаалтаас нэг товчоор ӨНӨӨДРӨӨС оноох (өмнөх өдрүүдийн тооцоо өөрчлөгдөхгүй) */
+export async function assignByPrefix(actor: UserActor, shopIdIn: unknown) {
+  assertAdmin(actor);
+  const shopId = shopIdOf(shopIdIn);
+  const res = await db.$transaction(async (tx) => {
+    await lockShop(tx, shopId);
+    const shop = await tx.supplierShop.findUnique({ where: { id: shopId } });
+    if (!shop) throw notFound('Дэлгүүр олдсонгүй');
+    if (!shop.isActive) throw badRequest('Идэвхгүй дэлгүүрт бараа оноохгүй', 'inactive_shop');
+    if (!shop.codePrefix) throw badRequest('Энэ дэлгүүрт кодын эхлэл тохируулаагүй байна');
+    const list = await prefixCandidates(tx, shop.codePrefix);
+    const today = ubDay();
+    let n = 0;
+    for (const p of list) {
+      await tx.$executeRaw`SELECT pg_advisory_xact_lock(7301, ${p.id}::int)`;
+      if (await tx.supplierProduct.findFirst({ where: { productId: p.id, OR: [{ toDate: null }, { toDate: { gt: dateOnly(today) } }] } })) continue;
+      await tx.supplierProduct.create({ data: { shopId, productId: p.id, fromDate: dateOnly(today), createdByName: `${actor.name} (код ${shop.codePrefix})` } });
+      const carried = await ensureDeduction(tx, shopId, p.id, actor.name);
+      await writeAudit(actor, 'supplier.product_assigned', 'SupplierShop', String(shopId), { product: `${p.code} ${p.name}`, fromDate: today, auto: `код ${shop.codePrefix} (хуучин бараа)`, ...(carried ? { deduction: carried } : {}) }, tx, ['money']);
+      n++;
+    }
+    return { assigned: n };
+  }, { timeout: 30_000 });
+  bustSupplierOverview();
+  return res;
 }
 
 /**

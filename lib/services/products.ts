@@ -10,6 +10,7 @@ import {
   cleanAxis, cleanProductCode, comboKey, combos, reasonProblem, suggestNextCode, variantCode, variantLabel, type Combo,
 } from '../catalog/variants';
 import type { UserActor } from './users';
+import { applyCodePrefix } from './supplier';
 
 export const PRODUCT_PAGE_SIZE = 50;
 
@@ -331,6 +332,8 @@ export async function createProduct(actor: UserActor, input: ProductInput) {
         code, name, price, colors, sizes, variants: list.length,
         ...(costPrice !== null ? { costPrice } : {}),
       }, tx, ['created']);
+      // #253: кодын эхлэл нийлүүлэгчийнх бол өнөөдрөөс автоматаар оноогдоно
+      await applyCodePrefix(tx, actor, created.id, null, code);
       return created;
     });
     return serializeProduct(p, actor.roles);
@@ -557,6 +560,8 @@ export async function updateProduct(actor: UserActor, id: number, input: UpdateI
       // Аудит #155: өнгө солиход / үсгийн хэлбэр засахад зургийн өнгө дагана
       for (const r of colorRenames) await tx.productImage.updateMany({ where: { productId: id, color: { equals: r.from, mode: 'insensitive' } }, data: { color: r.to } });
       for (const c of colors) await tx.productImage.updateMany({ where: { productId: id, color: { equals: c, mode: 'insensitive' }, NOT: { color: c } }, data: { color: c } });
+      // #253: кодын эхлэл солигдвол маргаашаас шинэ нийлүүлэгчид / хасагдана
+      if (newCode !== p.code) await applyCodePrefix(tx, actor, id, p.code, newCode);
       await writeAudit(actor, costOnly ? 'product.cost' : 'product.updated', 'Product', String(id), {
         reason, code: newCode, name: (data.name as string) ?? p.name, changes,
       } as unknown as Prisma.InputJsonValue, tx, [...tags]);

@@ -260,5 +260,50 @@ describe('#151 нийлүүлэгч', () => {
     expect((await SP.shopDetail(adm, shop)).balance.pendingAdj).toBe(0);
     await recOk();
   });
+  it('#253 кодын эхлэл: шинэ бараа өнөөдрөөс автоматаар; хуучныг нэг товчоор; код солиход маргаашаас шилжинэ / хасагдана; гараар оноосныг хөндөхгүй', async () => {
+    const tus = (await SP.saveShop(adm, { name: 'Ууганбаяр', codePrefix: 'tus' })).id;
+    const erd = (await SP.saveShop(adm, { name: 'Эрдэнэ', codePrefix: 'ERD' })).id;
+    await err(SP.saveShop(adm, { name: 'Давхар', codePrefix: 'TUS' }), 409);
+    await err(SP.saveShop(adm, { name: 'Буруу', codePrefix: 'T1' }), 400, 'bad_prefix');
+    expect((await db.supplierShop.findUniqueOrThrow({ where: { id: tus } })).codePrefix).toBe('TUS');
+    const tomorrow = U.ubDay(new Date(), 1);
+    // хуучин бараа (эхлэл тохируулахаас өмнө) — жагсаалтад, нэг товчоор өнөөдрөөс
+    const old = await P.createProduct(sa, { code: 'TUS0100', name: 'Хуучин TUS', price: 1000 });
+    const own = await P.createProduct(sa, { code: 'GSHOPY0101', name: 'Өөрийн', price: 1000 });
+    expect(await db.supplierProduct.count({ where: { productId: { in: [old.id, own.id] } } })).toBe(1); // TUS0100 нь шинэ тул шууд оноогдсон
+    await db.supplierProduct.deleteMany({ where: { productId: old.id } }); // «эхлэлээс өмнө үүссэн» байдлыг дуурайна
+    const det = await SP.shopDetail(adm, tus);
+    expect(det.prefixCandidates.map((x) => x.code)).toEqual(['TUS0100']);
+    expect(await SP.assignByPrefix(adm, tus)).toEqual({ assigned: 1 });
+    expect((await SP.shopDetail(adm, tus)).prefixCandidates).toEqual([]);
+    expect(await SP.assignByPrefix(adm, tus)).toEqual({ assigned: 0 });
+    // шинэ бараа — өнөөдрөөс, анхдагч суутгалтай
+    const np = await P.createProduct(sa, { code: 'tus0240', name: 'Шинэ TUS', price: 2000 });
+    const a = await db.supplierProduct.findFirstOrThrow({ where: { productId: np.id } });
+    expect([a.shopId, U.ymdOf(a.fromDate), a.toDate]).toEqual([tus, today, null]);
+    expect(await db.supplierDeduction.count({ where: { shopId: tus, productId: np.id } })).toBe(1);
+    // код TUS → ERD: өнөөдөр TUS-т, маргаашаас ERD-д
+    let v = (await P.getProduct(sa, np.id)).version;
+    await P.updateProduct(sa, np.id, { code: 'ERD0240' }, { reason: 'Нийлүүлэгч солигдсон', version: v });
+    const rows = await db.supplierProduct.findMany({ where: { productId: np.id }, orderBy: { id: 'asc' } });
+    expect(rows.map((r) => [r.shopId, U.ymdOf(r.fromDate), r.toDate ? U.ymdOf(r.toDate) : null])).toEqual([[tus, today, tomorrow], [erd, tomorrow, null]]);
+    expect((await SP.shopDetail(adm, erd)).products.find((x) => x.productId === np.id)!.codeMismatch).toBe(false);
+    // буцаад TUS → ERD-ийн маргаашийн мөр хаагдаж, TUS-ийн хуучин мөр сэргэнэ (тасралтгүй)
+    v = (await P.getProduct(sa, np.id)).version;
+    await P.updateProduct(sa, np.id, { code: 'TUS0240' }, { reason: 'Буцаав', version: v });
+    const open = await db.supplierProduct.findFirstOrThrow({ where: { productId: np.id, toDate: null } });
+    expect([open.shopId, U.ymdOf(open.fromDate)]).toEqual([tus, today]);
+    // GSHOPY болговол маргаашаас хасагдана
+    v = (await P.getProduct(sa, np.id)).version;
+    await P.updateProduct(sa, np.id, { code: 'GSHOPY0240' }, { reason: 'Өөрийн бараа болсон', version: v });
+    expect(await db.supplierProduct.count({ where: { productId: np.id, toDate: null } })).toBe(0);
+    expect(U.ymdOf((await db.supplierProduct.findFirstOrThrow({ where: { productId: np.id, shopId: tus } })).toDate!)).toBe(tomorrow);
+    // гараар (эхлэлгүй код) оноосон бараа: GSHOPY → GSHOPX солиход хөндөхгүй; эхлэлтэй таарахгүй гэж анхааруулна
+    await SP.assignProduct(adm, { shopId: tus, productId: own.id });
+    v = (await P.getProduct(sa, own.id)).version;
+    await P.updateProduct(sa, own.id, { code: 'GSHOPX0101' }, { reason: 'Код засав', version: v });
+    expect((await db.supplierProduct.findFirstOrThrow({ where: { productId: own.id, toDate: null } })).shopId).toBe(tus);
+    expect((await SP.shopDetail(adm, tus)).products.find((x) => x.productId === own.id)!.codeMismatch).toBe(true);
+    expect(await db.auditLog.count({ where: { action: 'supplier.product_assigned', details: { path: ['auto'], string_contains: 'код' } } })).toBeGreaterThanOrEqual(4);
+  });
 });
-

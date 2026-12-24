@@ -1375,6 +1375,8 @@ model SupplierShop {
   contactPhone String   @default("")
   /// Нийлүүлэгчийн нэвтрэх эрх (SUPPLIER роль) — зөвхөн өөрийн тооцоог харна
   userId       String?  @unique @db.Uuid
+  /// #253: барааны кодын эхлэл (том үсгээр, жишээ TUS) — ийм кодтой шинэ бараа автоматаар энэ дэлгүүрт оноогдоно
+  codePrefix   String?  @unique
   isActive     Boolean  @default(true)
   version      Int      @default(1)
   createdAt    DateTime @default(now())
