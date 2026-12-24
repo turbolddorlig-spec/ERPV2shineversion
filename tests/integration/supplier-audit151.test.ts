@@ -239,10 +239,12 @@ describe('#151 нийлүүлэгч', () => {
     await SP.syncAdjustments(shop);
     const ref = await db.supplierAdjustment.findFirstOrThrow({ where: { kind: 'REFUND' } });
     expect(ref.amount).toBe(-(40000 - 12000));
+    expect(ref.reason).toContain('хамаарахаа больсон'); // #252: «буцаасан» биш
     await SP.changeFromDate(sa, { shopId: shop, ids: [shoeA.id], fromDate: d5, reason: 'Буруу хойшлуулсныг засав' });
     const adj = await db.supplierAdjustment.findMany({ where: { shopId: shop } });
     expect(adj.map((x) => x.kind).sort()).toEqual(['ADDITION', 'REFUND']);
     expect(adj.reduce((n, x) => n + x.amount, 0)).toBe(0);
+    expect(adj.find((x) => x.kind === 'ADDITION')!.reason).toContain('дахин энэ нийлүүлэгчийн тооцоонд орсон');
     expect((await SP.shopDetail(adm, shop)).balance.pendingAdj).toBe(0);
     // хассан барааг (маргаашаас хүчинтэй) дахин нэмэх — хуучин хувиарлалт сэргэнэ, эрт огноо өгвөл тэр огноо
     await SP.unassignProduct(adm, shoeA.id);

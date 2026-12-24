@@ -267,12 +267,22 @@ export async function syncAdjustments(shopId: number, opts: { tryLock?: boolean 
         }
         const amount = diff < 0 ? -(sales - deduction) : sales - deduction;
         // Аудит Б20: барааг хожуу оноосон (шилжүүлэхээс өмнө хүргэгдсэн байсан) бол «нөхөн олголт» гэж тодорхой бичнэ
-        let assignedLater = false;
-        if (diff > 0 && !item && day.transferredAt) {
+        let assignedLater = false; let reassigned = false; let unassigned = false;
+        if (diff > 0 && day.transferredAt) {
           const od = await tx.order.findUnique({ where: { number: orderNumber }, select: { deliveredAt: true } });
-          assignedLater = !!od?.deliveredAt && od.deliveredAt <= day.transferredAt;
+          const before = !!od?.deliveredAt && od.deliveredAt <= day.transferredAt;
+          if (!item) assignedLater = before; else reassigned = before; // #252: эхлэх огноо засагдаж дахин тооцоонд орсон
         }
-        const reason = diff < 0
+        // #252: захиалга хүргэгдсэн хэвээр боловч бараа энэ нийлүүлэгчийн тооцооноос гарсан (эхлэх огноо / хасалт) — «буцаасан» биш
+        if (diff < 0 && l === undefined && orderNumber && !orderNumber.startsWith('Нэмэлт')) {
+          const od = await tx.order.findUnique({ where: { number: orderNumber }, select: { status: true } });
+          unassigned = od?.status === 'DELIVERED';
+        }
+        const reason = diff < 0 && unassigned
+          ? `${orderNumber} — «${name}» ${x} ширхэг: бараа ${date}-нд энэ нийлүүлэгчийн тооцоонд хамаарахаа больсон (эхлэх огноо хойшилсон эсвэл хасагдсан). Тэр үед олгосон ${money(sales)} борлуулалтаас суутгал ${money(deduction)}-ийг хасаад ${money(sales - deduction)} буцааж тооцно.`
+          : reassigned
+            ? `${orderNumber} — «${name}» ${x} ширхэг: бараа ${date}-нд дахин энэ нийлүүлэгчийн тооцоонд орсон (эхлэх огноо засагдсан) — өмнөх буцаалтыг нөхөж олгоно: борлуулалт ${money(sales)} − суутгал ${money(deduction)}.`
+          : diff < 0
           ? `${orderNumber} — «${name}» ${x} ширхэгийг ${date}-ны тооцоог шилжүүлсний дараа буцаасан (цуцалсан эсвэл үйлчлүүлэгч аваагүй). Тэр үед олгосон ${money(sales)} борлуулалтаас суутгал ${money(deduction)}-ийг хасаад ${money(sales - deduction)} буцааж тооцно.`
           : assignedLater
             ? `${orderNumber} — «${name}» ${x} ширхэг: бараа энэ нийлүүлэгчид хожим оноогдсон (оноохоос өмнө хүргэгдсэн) — нөхөн олголт: борлуулалт ${money(sales)} − суутгал ${money(deduction)}.`

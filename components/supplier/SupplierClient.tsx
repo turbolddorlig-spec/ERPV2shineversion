@@ -353,7 +353,12 @@ function ShopPanel({ shopId, onBack }: { shopId: number | null; onBack?: () => v
       {tab === 'range' ? <RangeTab q={q} onPick={(x) => { setDate(x); setTab('day'); }} /> : null}
       {tab === 'done' ? <DaysList days={d.transferredDays} empty="Сүүлийн 90 хоногт шилжүүлсэн тооцоо алга" onPick={(x) => { setDate(x); setTab('day'); }} /> : null}
       {tab === 'products' && d.admin ? <ProductsTab d={d} post={post} /> : null}
-      {tab === 'adj' ? <AdjList list={d.adjustments} empty="Буцаалт, нэмэгдэл алга" /> : null}
+      {tab === 'adj' ? (
+        <div className="flex flex-col gap-3">
+          <AdjGuide list={d.adjustments} openDays={d.openDays} today={d.today} admin={d.admin} onPick={(x) => { setDate(x); setTab('day'); }} />
+          <AdjList list={d.adjustments} empty="Буцаалт, нэмэгдэл алга" />
+        </div>
+      ) : null}
       {tab === 'login' && d.admin ? <LoginTab d={d} post={post} /> : null}
       {edit ? <ShopDialog shop={d.shop} onClose={() => setEdit(false)} onDone={async () => { setEdit(false); setOk('Хадгаллаа'); await load(); }} /> : null}
     </div>
@@ -427,7 +432,8 @@ function DayTab({ detail, date, setDate, q, post }: { detail: Detail; date: stri
           )}
           {day.adjustments.length ? (
             <div className="flex flex-col gap-2">
-              <b className="text-[14px]">{locked ? 'Энэ шилжүүлэгт тооцогдсон буцаалт / нэмэгдэл' : 'Дараагийн шилжүүлэгт тооцогдох буцаалт / нэмэгдэл'}</b>
+              <b className="text-[14px]">{locked ? 'Энэ шилжүүлэгт тооцогдсон буцаалт / нэмэгдэл' : 'Энэ өдрийг шилжүүлэхэд хамт тооцогдох буцаалт / нэмэгдэл'}</b>
+              {!locked ? <AdjGuide list={day.adjustments} openDays={detail.openDays} today={detail.today} admin={detail.admin} current={date} /> : null}
               <AdjList list={day.adjustments} empty="" />
             </div>
           ) : null}
@@ -442,6 +448,18 @@ function DayTab({ detail, date, setDate, q, post }: { detail: Detail; date: stri
                   <Term label="Суутгал" value={money(day.totals.deductions)} tone="bad" /><Op c="=" />
                   <Term label="Цэвэр" value={money(day.totals.net)} tone="res" big />
                 </div>
+                {day.adjustments.length ? (() => {
+                  const add = day.adjustments.filter((a) => a.amount > 0).reduce((n, a) => n + a.amount, 0);
+                  const sub = day.adjustments.filter((a) => a.amount < 0).reduce((n, a) => n + a.amount, 0);
+                  return (
+                    <div data-day-adj-formula className="flex flex-wrap items-center gap-2">
+                      <Term label="Цэвэр" value={money(day.totals.net)} />
+                      {add ? <><Op c="+" /><Term label="Нэмэгдэл" value={money(add)} /></> : null}
+                      {sub ? <><Op c="−" /><Term label="Буцаалт" value={money(-sub)} tone="bad" /></> : null}
+                      <Op c="=" /><Term label="Шилжүүлэх дүн" value={money(day.payable)} tone="res" big />
+                    </div>
+                  );
+                })() : null}
                 <DedStack parts={[['Опп', day.lines.reduce((a, l) => a + l.operatorCost, 0)], ['Хүргэлт', day.lines.reduce((a, l) => a + l.deliveryCost, 0)], ['Маркетинг', day.lines.reduce((a, l) => a + l.marketingCost, 0)], ['Бусад', day.lines.reduce((a, l) => a + l.otherCost, 0)]]} />
               </div>
             ) : null}
@@ -541,22 +559,77 @@ function RangeTab({ q, onPick }: { q: string; onPick: (d: string) => void }) {
   );
 }
 
+const ADJ_WHY: [RegExp, string][] = [[/хамаарахаа больсон/, 'Бараа энэ нийлүүлэгчийн тооцооноос гарсан (огноо / хасалт)'], [/дахин энэ нийлүүлэгчийн тооцоонд орсон/, 'Эхлэх огноо засагдаж дахин тооцоонд орсон'], [/хожим оноогдсон/, 'Бараа хожим оноогдсон — өмнө хүргэгдсэнийг нөхөж олгоно'], [/шилжүүлсний дараа хүргэгдсэн/, 'Шилжүүлсний дараа хүргэгдсэн'], [/шилжүүлсний дараа буцаасан/, 'Шилжүүлсний дараа буцаасан (цуцалсан / аваагүй)']];
+const adjWhy = (a: Adj) => ADJ_WHY.find(([r]) => r.test(a.reason))?.[1] ?? a.kindLabel;
+const dRange = (ds: string[]) => { const s = [...new Set(ds)].sort(); return !s.length ? '' : s.length === 1 ? md(s[0]!) : `${md(s[0]!)}–${md(s[s.length - 1]!)}`; };
+
+/** #252: хүлээгдэж буй буцаалт / нэмэгдэл — нийт, юунаас, АЛЬ шилжүүлэгт орох */
+function AdjGuide({ list, openDays, today, admin, current, onPick }: { list: Adj[]; openDays: RangeDay[]; today: string; admin: boolean; current?: string; onPick?: (d: string) => void }) {
+  const pend = list.filter((a) => !a.appliedDate);
+  if (!pend.length) return null;
+  const add = pend.filter((a) => a.amount > 0); const sub = pend.filter((a) => a.amount < 0);
+  const sum = (xs: Adj[]) => xs.reduce((n, a) => n + a.amount, 0);
+  const total = sum(pend);
+  const next = [...openDays].filter((o) => o.unfinished === 0).sort((a, b) => a.date.localeCompare(b.date))[0]?.date ?? today;
+  const prods = [...new Set(pend.map((a) => a.productName).filter(Boolean))] as string[];
+  return (
+    <div data-adj-guide className={clsx('flex min-w-0 flex-col gap-1.5 rounded-2xl border p-3.5 text-[13.5px]', total < 0 ? 'border-line bg-bad-soft' : 'border-line bg-ok-soft')}>
+      <b className="break-words text-[14.5px]">💡 {[add.length ? `Нэмэгдэл ${add.length}: +${money(sum(add))}` : '', sub.length ? `Буцаалт ${sub.length}: ${money(sum(sub))}` : ''].filter(Boolean).join(' · ')} → нийт {total > 0 ? '+' : ''}{money(total)}</b>
+      <span className="min-w-0 break-words text-muted">{prods.slice(0, 3).join(', ')}{prods.length > 3 ? ` +${prods.length - 3}` : ''} · {dRange(pend.flatMap((a) => (a.sourceDate ? [a.sourceDate] : [])))}-ны падаан</span>
+      <span className="min-w-0 break-words">
+        {current
+          ? <>Энэ өдрийг «Шилжүүлсэн» гэж тэмдэглэхэд эдгээр нь доорх <b>шилжүүлэх дүнд</b> автоматаар {total < 0 ? 'хасагдана' : 'нэмэгдэнэ'}. Тусад нь шилжүүлэх шаардлагагүй.</>
+          : total === 0 ? <>Нэмэгдэл, буцаалт хоорондоо <b>тэнцэж</b> байна — дараагийн шилжүүлэгт ({md(next)}) хамт тооцогдоод шилжүүлэх дүн өөрчлөгдөхгүй.</>
+          : <>Энэ мөнгийг тусад нь шилжүүлэх шаардлагагүй. {admin ? 'Та' : 'Бид'} дараагийн удаа аль нэг өдрийн тооцоог «Шилжүүлсэн» гэж тэмдэглэхэд (дараалал ёсоор <b>{md(next)}</b>-ны) тэр өдрийн шилжүүлэх дүнд автоматаар {total < 0 ? 'хасагдана' : 'нэмэгдэнэ'}: <b>тэр өдрийн цэвэр {total < 0 ? '−' : '+'} {money(Math.abs(total))}</b>.</>}
+      </span>
+      {onPick && !current ? <button type="button" data-adj-open onClick={() => onPick(next)} className="self-start text-[13px] font-bold text-accent hover:underline">{md(next)}-ны тооцоог нээх →</button> : null}
+    </div>
+  );
+}
+
 function AdjList({ list, empty }: { list: Adj[]; empty: string }) {
+  const [open, setOpen] = useState<Set<string>>(new Set());
   if (!list.length) return empty ? <p className="rounded-2xl border border-line bg-surface p-6 text-center text-[14px] text-muted">{empty}</p> : null;
+  // #252: ижил бараа + ижил шалтгаан + ижил шилжүүлэг → нэг блок
+  const groups: { key: string; items: Adj[] }[] = [];
+  const gm = new Map<string, Adj[]>();
+  for (const a of list) {
+    const k = `${a.kind}|${a.productName ?? ''}|${adjWhy(a)}|${a.appliedDate ?? ''}`;
+    let g = gm.get(k); if (!g) { g = []; gm.set(k, g); groups.push({ key: k, items: g }); } g.push(a);
+  }
+  const row = (a: Adj) => (
+    <div key={a.id} className="flex min-w-0 flex-col gap-1 border-b border-line px-4 py-3 last:border-b-0">
+      <div className="flex flex-wrap items-center gap-2">
+        <Badge tone={a.amount < 0 ? 'bad' : 'ok'}>{a.kindLabel}</Badge>
+        {a.orderNumber ? <b className="text-[13.5px]">{a.orderNumber}</b> : null}
+        {a.productName ? <span className="min-w-0 break-words text-[13.5px]">{a.productName} × {a.qty}</span> : null}
+        <b className={clsx('ml-auto text-[15px]', a.amount < 0 ? 'text-bad-ink' : 'text-ok-ink')}>{a.amount > 0 ? '+' : ''}{money(a.amount)}</b>
+      </div>
+      <p className="min-w-0 break-words text-[13px] text-muted">{a.reason}</p>
+      <span className="text-[12px] text-subtle">{a.sourceDate ? `${md(a.sourceDate)}-ны падаан · ` : ''}бүртгэсэн {ubDateTime(a.createdAt)} · {a.appliedDate ? `${a.appliedDate}-ны шилжүүлэгт тооцогдсон` : 'дараагийн шилжүүлэгт тооцогдоно'}</span>
+    </div>
+  );
   return (
     <div className="flex flex-col overflow-hidden rounded-2xl border border-line bg-surface">
-      {list.map((a) => (
-        <div key={a.id} className="flex min-w-0 flex-col gap-1 border-b border-line px-4 py-3 last:border-b-0">
-          <div className="flex flex-wrap items-center gap-2">
-            <Badge tone={a.amount < 0 ? 'bad' : 'ok'}>{a.kindLabel}</Badge>
-            {a.orderNumber ? <b className="text-[13.5px]">{a.orderNumber}</b> : null}
-            {a.productName ? <span className="min-w-0 break-words text-[13.5px]">{a.productName} × {a.qty}</span> : null}
-            <b className={clsx('ml-auto text-[15px]', a.amount < 0 ? 'text-bad-ink' : 'text-ok-ink')}>{a.amount > 0 ? '+' : ''}{money(a.amount)}</b>
+      {groups.map(({ key, items }) => {
+        if (items.length === 1) return row(items[0]!);
+        const a = items[0]!; const amt = items.reduce((n, x) => n + x.amount, 0); const qty = items.reduce((n, x) => n + x.qty, 0);
+        const isOpen = open.has(key);
+        return (
+          <div key={key} data-adj-group className="border-b border-line last:border-b-0">
+            <button type="button" aria-expanded={isOpen} aria-label={`${a.productName ?? ''} — ${items.length} захиалга, ${money(amt)}`} onClick={() => { const n = new Set(open); if (isOpen) n.delete(key); else n.add(key); setOpen(n); }} className="flex w-full min-w-0 flex-col gap-1 px-4 py-3 text-left hover:bg-surface2">
+              <div className="flex w-full flex-wrap items-center gap-2">
+                <Badge tone={amt < 0 ? 'bad' : 'ok'}>{a.kindLabel}</Badge>
+                <span className="min-w-0 break-words text-[13.5px] font-semibold">{a.productName ?? ''} · {items.length} захиалга · {qty} ш</span>
+                <b className={clsx('ml-auto text-[15px]', amt < 0 ? 'text-bad-ink' : 'text-ok-ink')}>{amt > 0 ? '+' : ''}{money(amt)}</b>
+              </div>
+              <span className="min-w-0 break-words text-[13px] text-muted">{adjWhy(a)} · {dRange(items.flatMap((x) => (x.sourceDate ? [x.sourceDate] : [])))}-ны падаан</span>
+              <span className="text-[12px] text-subtle">{a.appliedDate ? `${a.appliedDate}-ны шилжүүлэгт тооцогдсон` : 'Дараагийн шилжүүлэгт тооцогдоно'} · {isOpen ? '▾ Хураах' : '▸ Захиалга бүрээр харах'}</span>
+            </button>
+            {isOpen ? <div className="border-t border-line bg-surface2">{items.map(row)}</div> : null}
           </div>
-          <p className="min-w-0 break-words text-[13px] text-muted">{a.reason}</p>
-          <span className="text-[12px] text-subtle">{ubDateTime(a.createdAt)} · {a.appliedDate ? `${a.appliedDate}-ны шилжүүлэгт тооцогдсон` : 'Дараагийн шилжүүлэгт тооцогдоно'}</span>
-        </div>
-      ))}
+        );
+      })}
     </div>
   );
 }
